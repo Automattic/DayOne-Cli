@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
+use crate::convert::model::{RtjDocument, RtjEmbeddedNode, RtjNode};
 use crate::entry::attachments::{MediaType, NewMoment};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,9 +239,58 @@ fn rebuild_preserving_existing_rich_text(
             .into_iter()
             .filter_map(|placeholder| placeholder.identifier),
     );
+    let mut represented_without_id = HashMap::new();
+    if existing_contents
+        .iter()
+        .flat_map(embedded_objects_of)
+        .any(|object| embedded_object_id(object).is_none())
+    {
+        for object in crate::convert::markdown_to_rtjson(existing_body)
+            .document
+            .contents
+            .iter()
+            .filter_map(|node| match node {
+                RtjNode::Embedded(node) => Some(&node.embedded_objects),
+                _ => None,
+            })
+            .flatten()
+            .filter(|object| embedded_object_id(object).is_none())
+        {
+            *represented_without_id
+                .entry(embedded_object_markdown(object))
+                .or_insert(0usize) += 1;
+        }
+        let mut new_counts = HashMap::new();
+        for object in contents
+            .iter()
+            .flat_map(embedded_objects_of)
+            .filter(|object| embedded_object_id(object).is_none())
+        {
+            *new_counts
+                .entry(embedded_object_markdown(object))
+                .or_insert(0usize) += 1;
+        }
+        for (markdown, count) in new_counts {
+            let represented = represented_without_id.entry(markdown).or_default();
+            *represented = (*represented).max(count);
+        }
+    }
     for node in &existing_contents {
         let orphaned: Vec<Value> = embedded_objects_of(node)
-            .filter(|object| embedded_object_id(object).is_some_and(|id| !represented.contains(id)))
+            .filter(|object| {
+                if let Some(id) = embedded_object_id(object) {
+                    return !represented.contains(id);
+                }
+                let markdown = embedded_object_markdown(object);
+                if !markdown.is_empty()
+                    && let Some(count) = represented_without_id.get_mut(&markdown)
+                    && *count > 0
+                {
+                    *count -= 1;
+                    return false;
+                }
+                true
+            })
             .cloned()
             .collect();
         if !orphaned.is_empty() {
@@ -267,6 +317,16 @@ fn embedded_objects_of(node: &Value) -> impl Iterator<Item = &Value> {
 
 fn embedded_object_id(object: &Value) -> Option<&str> {
     object.get("identifier").and_then(Value::as_str)
+}
+
+fn embedded_object_markdown(object: &Value) -> String {
+    crate::convert::rtjson_to_markdown(&RtjDocument {
+        meta: None,
+        contents: vec![RtjNode::Embedded(RtjEmbeddedNode {
+            embedded_objects: vec![object.clone()],
+            attributes: None,
+        })],
+    })
 }
 
 /// Group node indices into logical lines: a line ends at a text node whose
@@ -658,13 +718,14 @@ fn starts_list_item(line: &str) -> bool {
 }
 
 fn has_open_fence(body: &str) -> bool {
-    ["```", "~~~"].iter().any(|fence| {
-        body.lines()
-            .filter(|line| line.trim_start().starts_with(fence))
-            .count()
-            % 2
-            == 1
-    })
+    if !body.contains("```") && !body.contains("~~~") {
+        return false;
+    }
+    let arena = comrak::Arena::new();
+    let options = comrak::Options::default();
+    comrak::parse_document(&arena, body, &options)
+        .descendants()
+        .any(|node| matches!(&node.data.borrow().value, comrak::nodes::NodeValue::CodeBlock(block) if block.fenced && !block.closed))
 }
 
 fn is_link_definition(line: &str) -> bool {

@@ -1035,13 +1035,39 @@ mod tests {
 
     #[test]
     fn rich_text_append_after_open_fence_is_parsed_with_the_whole_body() {
-        let old = "```\ncode";
-        let content = edit_with_rich_text(old, &plain_rtj(old), "```\ncode\n*not bold*\n");
-        let raw = rich_text_of(&content).to_string();
-        assert!(
-            !raw.contains("\"italic\""),
-            "fenced text became italic: {raw}"
-        );
+        for old in ["```\ncode", "````\ncode\n```", "~~~~\ncode\n~~~"] {
+            let old_doc = crate::convert::markdown_to_rtjson(old).document;
+            let raw = serde_json::to_string(&old_doc).unwrap();
+            let content = edit_with_rich_text(old, &raw, &format!("{old}\n\n*not bold*"));
+            let rich_text = rich_text_of(&content);
+            assert!(all_text(&rich_text).contains("*not bold*"), "{rich_text}");
+        }
+    }
+
+    #[test]
+    fn rich_text_rebuild_keeps_audio_without_an_id_only_if_the_old_body_omitted_it() {
+        let audio = json!({"type": "externalAudio", "url": "https://x.test/a"});
+        let old = json!({"contents": [{"text": "Before"}, {"embeddedObjects": [audio]}]});
+        let old = old.to_string();
+        let marker = "![](dayone-external:/audio/aHR0cHM6Ly94LnRlc3QvYQ)";
+        for (old_body, new_body, expected_audio_count) in [
+            ("Before".to_owned(), "After".to_owned(), 1),
+            (format!("Before\n\n{marker}"), "After".to_owned(), 0),
+            (
+                format!("Before\n\n{marker}"),
+                format!("After\n\n{marker}"),
+                1,
+            ),
+        ] {
+            let content = edit_with_rich_text(&old_body, &old, &new_body);
+            let rich_text = rich_text_of(&content);
+            assert_eq!(all_text(&rich_text).trim(), "After");
+            assert_eq!(
+                rich_text.to_string().matches("externalAudio").count(),
+                expected_audio_count,
+                "{rich_text}"
+            );
+        }
     }
 
     #[test]
