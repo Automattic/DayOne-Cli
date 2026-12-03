@@ -82,7 +82,7 @@ pub(super) fn run(connection: Option<&Connection>) -> CheckOutcome {
         outcome = outcome.with_finding(
             "embedding_index_incomplete",
             "Semantic search can omit entries or use outdated text",
-            "Run dayone embeddings recalculate-entries",
+            "Run dayone embeddings recalculate-entries --only-outdated",
         );
     }
     outcome

@@ -16,6 +16,16 @@ dayone search entries [--query <text>] [--threshold <number>] [--limit <n>] [fil
 | `context-items` | Search context library item content. |
 | `entries` | Search entries with optional query + Day One Web–parity filters. |
 
+## Repair the search index
+
+If `dayone doctor` reports `embedding_index_incomplete`, run:
+
+```bash
+dayone embeddings recalculate-entries --only-outdated
+```
+
+The flag repairs missing embeddings and embeddings whose source text changed. It does not require entry IDs or a sync. Add `--journal-id <id>` or `--entry-id <id>` to limit the repair. A JSON result with `ok: true` and `recalculated: 0` is valid when nothing needs repair. Omit the flag only if you intend to rebuild current embeddings too.
+
 ## `search entries` filters (web parity)
 
 Repeatable filters may be passed multiple times.
