@@ -456,9 +456,9 @@ fn doctor_embedding_index_counts_missing_stale_and_current_without_mutation() {
             .expect("findings")
             .iter()
             .any(|finding| {
-                finding["action"]
-                    .as_str()
-                    .is_some_and(|action| action.contains("dayone embeddings recalculate-entries"))
+                finding["action"].as_str().is_some_and(|action| {
+                    action.contains("dayone embeddings recalculate-entries --only-outdated")
+                })
             })
     );
     let raw = report.to_string();

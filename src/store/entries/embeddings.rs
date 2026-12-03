@@ -95,6 +95,30 @@ impl Store {
         .map_err(Into::into)
     }
 
+    pub(crate) fn list_entries_with_embedding_source_hashes(
+        &self,
+        journal_id: Option<&str>,
+        entry_id: Option<&str>,
+    ) -> StoreResult<Vec<(String, Option<String>)>> {
+        let conn = self.connect()?;
+        let scope = match (journal_id, entry_id) {
+            (Some(_), Some(_)) => "AND e.journal_id = ? AND e.id = ?",
+            (Some(_), None) => "AND e.journal_id = ?",
+            (None, Some(_)) => "AND e.id = ?",
+            (None, None) => "",
+        };
+        let mut stmt = conn.prepare(&format!(
+            "SELECT e.data_json, ee.source_hash
+             FROM entries e
+             LEFT JOIN entry_embeddings ee ON ee.entry_id = e.id
+             WHERE e.is_deleted = 0 {scope}
+             ORDER BY COALESCE(e.updated_at, '') DESC, e.id DESC",
+        ))?;
+        let filters = rusqlite::params_from_iter([journal_id, entry_id].into_iter().flatten());
+        let rows = stmt.query_map(filters, |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn list_entries_with_embeddings(
         &self,
         journal_id: Option<&str>,

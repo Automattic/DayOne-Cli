@@ -366,6 +366,10 @@ struct RecalculateEntriesCliArgs {
 
     #[arg(long)]
     entry_id: Option<String>,
+
+    /// Recalculate only missing embeddings or embeddings whose source text changed.
+    #[arg(long)]
+    only_outdated: bool,
 }
 
 #[derive(Debug, Args)]
@@ -1412,6 +1416,7 @@ fn dispatch_embeddings(embeddings_cmd: EmbeddingsCommand, store: &Store) -> Resu
                 embeddings::RecalculateEntriesArgs {
                     journal_id: args.journal_id,
                     entry_id: args.entry_id,
+                    only_outdated: args.only_outdated,
                 },
             )?;
             print_json(&output)?;
@@ -2510,6 +2515,7 @@ mod tests {
             "dayone",
             "embeddings",
             "recalculate-entries",
+            "--only-outdated",
             "--journal-id",
             "journal-1",
             "--entry-id",
