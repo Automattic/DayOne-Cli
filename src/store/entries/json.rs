@@ -315,7 +315,7 @@ struct ExtractedEntryFields {
 
 /// A single entry row with the metadata columns needed to serve a full
 /// single-entry read (`dayone entry read`) alongside the stored JSON.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryRowRecord {
     pub journal_id: String,
     pub updated_at: Option<String>,
