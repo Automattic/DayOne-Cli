@@ -595,6 +595,18 @@ mod tests {
         e.insert_char('?');
         assert_eq!(e.to_text(), "hello!?");
         assert!(e.selection().is_none());
+        assert!(e.anchor.is_none());
+    }
+
+    #[test]
+    fn collapsed_shift_selection_does_not_go_stale() {
+        let mut e = ed("hello");
+        e.move_cursor(Move::End, false);
+        e.move_cursor(Move::Left, true);
+        e.move_cursor(Move::Right, true);
+        e.backspace();
+        e.backspace();
+        assert_eq!(e.to_text(), "hel");
     }
 
     #[test]
