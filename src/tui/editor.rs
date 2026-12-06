@@ -156,8 +156,15 @@ impl EntryEditor {
 
     /// Delete the active selection (if any) and place the cursor at its start.
     /// Returns true when something was removed.
+    ///
+    /// Every edit starts here, so this also drops an empty anchor (one equal
+    /// to the cursor, as left by a click without a drag). Otherwise the edit
+    /// moves the cursor away from the anchor, and the next edit treats the
+    /// gap as a selection: typing replaces the previous character, and after
+    /// a Backspace the stale anchor can point past the end of the line.
     fn delete_selection(&mut self) -> bool {
         let Some((start, end)) = self.selection() else {
+            self.anchor = None;
             return false;
         };
         if start.line == end.line {
@@ -578,6 +585,35 @@ mod tests {
         // Two visual rows: "abc" / "def". Click row 1, col 1 -> char index 4.
         e.click(1, 1);
         assert_eq!(e.cursor, Pos { line: 0, col: 4 });
+    }
+
+    #[test]
+    fn typing_after_click_keeps_every_char() {
+        let mut e = ed("hello");
+        e.click(5, 0);
+        e.insert_char('!');
+        e.insert_char('?');
+        assert_eq!(e.to_text(), "hello!?");
+        assert!(e.selection().is_none());
+    }
+
+    #[test]
+    fn backspace_after_click_at_line_end_does_not_panic() {
+        let mut e = ed("Monday hi\nsecond line");
+        e.click(9, 0);
+        e.backspace();
+        e.backspace();
+        assert_eq!(e.to_text(), "Monday \nsecond line");
+        assert_eq!(e.cursor, Pos { line: 0, col: 7 });
+    }
+
+    #[test]
+    fn click_then_drag_still_replaces_selection() {
+        let mut e = ed("hello world");
+        e.click(0, 0);
+        e.drag(5, 0);
+        e.insert_str("HI");
+        assert_eq!(e.to_text(), "HI world");
     }
 
     #[test]
