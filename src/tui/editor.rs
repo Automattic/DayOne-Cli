@@ -337,12 +337,7 @@ impl EntryEditor {
             }
             return;
         };
-        let row = rows[next_row];
-        let col = (row.start + target_col.min(row.len)).min(self.line_len(row.line));
-        self.cursor = Pos {
-            line: row.line,
-            col,
-        };
+        self.cursor = self.pos_in_row(&rows, next_row, target_col);
     }
 
     // --- Mouse -----------------------------------------------------------
@@ -373,8 +368,24 @@ impl EntryEditor {
             return Pos { line: 0, col: 0 };
         }
         let row_idx = (self.scroll as usize + rel_row).min(rows.len() - 1);
+        self.pos_in_row(&rows, row_idx, rel_col)
+    }
+
+    /// Map a target visual column on `rows[row_idx]` to a logical `Pos`.
+    /// For rows that wrap into another visual row of the same logical line,
+    /// clamp inside `[0, row.len - 1]` so `cursor_visual_row` keeps the cursor
+    /// on `row_idx` rather than snapping onto column 0 of the next visual row.
+    fn pos_in_row(&self, rows: &[VisualRow], row_idx: usize, target_col: usize) -> Pos {
         let row = rows[row_idx];
-        let col = row.start + rel_col.min(row.len);
+        let wraps_next = rows
+            .get(row_idx + 1)
+            .is_some_and(|next| next.line == row.line);
+        let max_offset = if wraps_next {
+            row.len.saturating_sub(1)
+        } else {
+            row.len
+        };
+        let col = row.start + target_col.min(max_offset);
         self.clamp_pos(Pos {
             line: row.line,
             col,
@@ -391,26 +402,16 @@ impl EntryEditor {
 
     // --- Layout ----------------------------------------------------------
 
-    /// Wrap every logical line to `width` columns, yielding the visual rows in
-    /// top-to-bottom order. An empty logical line yields one zero-length row.
+    /// Soft-wrap every logical line to `width` columns at whitespace boundaries,
+    /// falling back to hard breaks for tokens longer than `width`. Rows for
+    /// each non-empty line form a contiguous partition of `0..line.len()`, with
+    /// breaking whitespace kept at the end of the wrapped row. An empty logical
+    /// line yields one zero-length row.
     pub fn layout(&self, width: usize) -> Vec<VisualRow> {
         let width = width.max(1);
         let mut rows = Vec::new();
         for (line, chars) in self.lines.iter().enumerate() {
-            if chars.is_empty() {
-                rows.push(VisualRow {
-                    line,
-                    start: 0,
-                    len: 0,
-                });
-                continue;
-            }
-            let mut start = 0;
-            while start < chars.len() {
-                let len = (chars.len() - start).min(width);
-                rows.push(VisualRow { line, start, len });
-                start += len;
-            }
+            wrap_line(line, chars, width, &mut rows);
         }
         if rows.is_empty() {
             rows.push(VisualRow {
@@ -476,6 +477,65 @@ impl EntryEditor {
     /// Char slice of a logical line, for rendering.
     pub fn line_chars(&self, line: usize) -> &[char] {
         self.lines.get(line).map(Vec::as_slice).unwrap_or(&[])
+    }
+}
+
+fn wrap_line(line: usize, chars: &[char], width: usize, out: &mut Vec<VisualRow>) {
+    if chars.is_empty() {
+        out.push(VisualRow {
+            line,
+            start: 0,
+            len: 0,
+        });
+        return;
+    }
+
+    let mut start = 0;
+    while start < chars.len() {
+        let remaining = chars.len() - start;
+        if remaining <= width {
+            out.push(VisualRow {
+                line,
+                start,
+                len: remaining,
+            });
+            break;
+        }
+
+        let end = start + width;
+        let window = &chars[start..end];
+        let has_non_ws = window.iter().any(|ch| !ch.is_whitespace());
+
+        let len = if has_non_ws && chars[end].is_whitespace() {
+            // Word ended cleanly at `width` (or trailing whitespace already
+            // reached `width`): keep the full trailing whitespace run on this
+            // row so the next row starts on the next word with no leading gap.
+            let mut break_at = end;
+            while break_at < chars.len() && chars[break_at].is_whitespace() {
+                break_at += 1;
+            }
+            break_at - start
+        } else if let Some(rel_ws) = window.iter().rposition(|ch| ch.is_whitespace()) {
+            let has_non_ws_before = window[..rel_ws].iter().any(|ch| !ch.is_whitespace());
+            if has_non_ws_before {
+                rel_ws + 1
+            } else {
+                // Only leading whitespace precedes `rel_ws`. Break here only if
+                // the following word fits intact on the next row.
+                let word_start = start + rel_ws + 1;
+                let word_len = chars[word_start..]
+                    .iter()
+                    .take_while(|ch| !ch.is_whitespace())
+                    .count();
+                if word_len <= width { rel_ws + 1 } else { width }
+            }
+        } else {
+            // Unbroken token longer than `width`: fall back to hard-breaking.
+            width
+        };
+
+        out.push(VisualRow { line, start, len });
+        start += len;
     }
 }
 
@@ -600,5 +660,169 @@ mod tests {
         assert!(e.is_dirty());
         e.mark_saved();
         assert!(!e.is_dirty());
+    }
+
+    fn wrapped_strings(body: &str, width: usize) -> Vec<String> {
+        let e = EntryEditor::new("j".into(), "e".into(), body);
+        e.layout(width)
+            .into_iter()
+            .map(|r| {
+                e.line_chars(r.line)[r.start..r.start + r.len]
+                    .iter()
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn soft_wrap_breaks_at_word_boundary() {
+        assert_eq!(wrapped_strings("hello world", 8), vec!["hello ", "world"]);
+        assert_eq!(
+            wrapped_strings("the quick brown fox", 10),
+            vec!["the quick ", "brown fox"]
+        );
+    }
+
+    #[test]
+    fn soft_wrap_exact_width_word_hangs_trailing_spaces() {
+        assert_eq!(wrapped_strings("hello world", 5), vec!["hello ", "world"]);
+        assert_eq!(
+            wrapped_strings("hello   world", 5),
+            vec!["hello   ", "world"]
+        );
+        assert_eq!(wrapped_strings("hello   ", 5), vec!["hello   "]);
+    }
+
+    #[test]
+    fn soft_wrap_hard_breaks_long_unbroken_token() {
+        assert_eq!(wrapped_strings("abcdefghij", 4), vec!["abcd", "efgh", "ij"]);
+        assert_eq!(
+            wrapped_strings("hi superlongword end", 6),
+            vec!["hi ", "superl", "ongwor", "d end"]
+        );
+    }
+
+    #[test]
+    fn soft_wrap_leading_whitespace() {
+        // Following word fits on its own row: break after indentation.
+        assert_eq!(wrapped_strings("   hello", 6), vec!["   ", "hello"]);
+        // Following word exceeds width anyway: hard-break to avoid a blank row.
+        assert_eq!(wrapped_strings("   superlong", 6), vec!["   sup", "erlong"]);
+    }
+
+    #[test]
+    fn soft_wrap_whitespace_only_line() {
+        assert_eq!(wrapped_strings("          ", 5), vec!["     ", "     "]);
+    }
+
+    #[test]
+    fn soft_wrap_vertical_move_does_not_trap_cursor() {
+        let mut e = EntryEditor::new("j".into(), "e".into(), "hello world\n0123456789");
+        e.wrap_width = 8;
+        // Rows: 0="hello ", 1="world", 2="01234567", 3="89".
+        e.cursor = Pos { line: 1, col: 7 };
+        e.move_cursor(Move::Up, false);
+        assert_eq!(e.cursor, Pos { line: 0, col: 11 });
+        // Moving Up again with desired_col=7 must land on row 0, not get stuck on row 1.
+        e.move_cursor(Move::Up, false);
+        assert_eq!(e.cursor, Pos { line: 0, col: 5 });
+        let rows = e.layout(8);
+        assert_eq!(e.cursor_visual_row(&rows, 8), 0);
+        // Moving back down restores desired_col=7 on the longer row.
+        e.move_cursor(Move::Down, false);
+        assert_eq!(e.cursor, Pos { line: 0, col: 11 });
+        e.move_cursor(Move::Down, false);
+        assert_eq!(e.cursor, Pos { line: 1, col: 7 });
+    }
+
+    #[test]
+    fn soft_wrap_click_in_right_margin_stays_on_clicked_row() {
+        let mut e = EntryEditor::new("j".into(), "e".into(), "hi there");
+        e.wrap_width = 6;
+        // Rows: 0="hi " (0..3), 1="there" (3..8). Clicking margin at col 5 on row 0
+        // lands at col 2 (right after "hi"), not on row 1.
+        e.click(5, 0);
+        assert_eq!(e.cursor, Pos { line: 0, col: 2 });
+        let rows = e.layout(6);
+        assert_eq!(e.cursor_visual_row(&rows, 6), 0);
+        e.insert_char('!');
+        assert_eq!(e.to_text(), "hi! there");
+    }
+
+    #[test]
+    fn soft_wrap_selection_across_wrap_boundary() {
+        let mut e = EntryEditor::new("j".into(), "e".into(), "hello world");
+        e.wrap_width = 8;
+        e.click(2, 0);
+        e.drag(2, 1);
+        assert_eq!(e.selected_text().as_deref(), Some("llo wo"));
+    }
+
+    mod prop {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #[test]
+            fn layout_partitions_lines_and_vertical_moves_progress(
+                body in "[a-z \t\né]{0,60}",
+                width in 1usize..=16,
+            ) {
+                let mut e = EntryEditor::new("j".into(), "e".into(), &body);
+                e.wrap_width = width;
+                let rows = e.layout(width);
+                prop_assert!(!rows.is_empty());
+
+                // 1. Contiguous partition per logical line & no visible overflow.
+                let mut row_idx = 0;
+                for line in 0..e.lines.len() {
+                    let chars = e.line_chars(line);
+                    if chars.is_empty() {
+                        prop_assert_eq!(rows[row_idx], VisualRow { line, start: 0, len: 0 });
+                        row_idx += 1;
+                        continue;
+                    }
+                    let mut expected_start = 0;
+                    while expected_start < chars.len() {
+                        let r = rows[row_idx];
+                        prop_assert_eq!(r.line, line);
+                        prop_assert_eq!(r.start, expected_start);
+                        prop_assert!(r.len >= 1);
+                        let slice = &chars[r.start..r.start + r.len];
+                        let visible_len = slice
+                            .iter()
+                            .rposition(|ch| !ch.is_whitespace())
+                            .map(|i| i + 1)
+                            .unwrap_or(0);
+                        prop_assert!(visible_len <= width);
+                        expected_start += r.len;
+                        row_idx += 1;
+                    }
+                }
+                prop_assert_eq!(row_idx, rows.len());
+
+                // 2. Vertical movement from any row's end always moves to the adjacent row.
+                for (i, r) in rows.iter().enumerate() {
+                    let wraps_next = rows.get(i + 1).is_some_and(|n| n.line == r.line);
+                    let end_col = if wraps_next {
+                        r.start + r.len.saturating_sub(1)
+                    } else {
+                        r.start + r.len
+                    };
+                    if i > 0 {
+                        e.cursor = Pos { line: r.line, col: end_col };
+                        e.desired_col = Some(width + 5);
+                        e.move_cursor(Move::Up, false);
+                        prop_assert_eq!(e.cursor_visual_row(&rows, width), i - 1);
+                    }
+                    if i + 1 < rows.len() {
+                        e.cursor = Pos { line: r.line, col: end_col };
+                        e.desired_col = Some(width + 5);
+                        e.move_cursor(Move::Down, false);
+                        prop_assert_eq!(e.cursor_visual_row(&rows, width), i + 1);
+                    }
+                }
+            }
+        }
     }
 }
