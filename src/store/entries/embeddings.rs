@@ -6,6 +6,13 @@ use crate::store::sqlite::Store;
 
 const ENTRY_VEC_KNN_CANDIDATES: i64 = 2048;
 
+pub(crate) struct EntryEmbeddingSource {
+    pub entry_id: String,
+    pub journal_id: String,
+    pub data_json: String,
+    pub stored_hash: Option<String>,
+}
+
 impl Store {
     pub fn upsert_entry_embedding(
         &self,
@@ -99,7 +106,7 @@ impl Store {
         &self,
         journal_id: Option<&str>,
         entry_id: Option<&str>,
-    ) -> StoreResult<Vec<(String, Option<String>)>> {
+    ) -> StoreResult<Vec<EntryEmbeddingSource>> {
         let conn = self.connect()?;
         let scope = match (journal_id, entry_id) {
             (Some(_), Some(_)) => "AND e.journal_id = ? AND e.id = ?",
@@ -108,14 +115,21 @@ impl Store {
             (None, None) => "",
         };
         let mut stmt = conn.prepare(&format!(
-            "SELECT e.data_json, ee.source_hash
+            "SELECT e.id, e.journal_id, e.data_json, ee.source_hash
              FROM entries e
              LEFT JOIN entry_embeddings ee ON ee.entry_id = e.id
              WHERE e.is_deleted = 0 {scope}
              ORDER BY COALESCE(e.updated_at, '') DESC, e.id DESC",
         ))?;
         let filters = rusqlite::params_from_iter([journal_id, entry_id].into_iter().flatten());
-        let rows = stmt.query_map(filters, |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let rows = stmt.query_map(filters, |row| {
+            Ok(EntryEmbeddingSource {
+                entry_id: row.get(0)?,
+                journal_id: row.get(1)?,
+                data_json: row.get(2)?,
+                stored_hash: row.get(3)?,
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
