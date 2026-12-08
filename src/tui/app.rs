@@ -8,6 +8,7 @@ use lru::LruCache;
 use crate::entry::attachments::{normalize_or_generate_entry_id, now_epoch_ms};
 use crate::entry::body::build_entry_content;
 use crate::entry::persistence::enqueue_entry_and_media_outbox;
+use crate::external_editor as external;
 use crate::store::entries::json::EntryRowRecord;
 use crate::store::sqlite::Store;
 use crate::tui::actions;
@@ -16,7 +17,6 @@ use crate::tui::data::{
 };
 use crate::tui::editor::EntryEditor;
 use crate::tui::event::{Action, CycleDir, Delta, Focus, PaneRects, Prompt};
-use crate::tui::external;
 use crate::util::now_rfc3339_utc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

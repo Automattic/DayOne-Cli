@@ -1,6 +1,4 @@
-//! Edit an entry in the user's own editor (`$VISUAL`, `$EDITOR`, or a
-//! platform default). The TUI loop suspends the terminal around `run_editor`;
-//! everything here is terminal-agnostic.
+//! Launch an external editor with a private file for the entry body.
 
 use std::ffi::OsString;
 use std::io::Write;

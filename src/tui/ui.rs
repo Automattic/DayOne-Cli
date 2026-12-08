@@ -110,7 +110,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, editing: bool, status: Option<
     let hint = if editing {
         " EDIT · arrows move · Shift+arrows select · Ctrl+Y copy · Ctrl+O $EDITOR · Ctrl+S save · Esc exit "
     } else {
-        " ↑↓/jk move · Enter edit · → preview · Ctrl+N new · Ctrl+O $EDITOR · Ctrl+D delete · Esc back · Tab switch · Ctrl+Y copy · Ctrl+C quit "
+        " ↑↓/jk move · Enter edit · → preview · Ctrl+N new · Ctrl+O editor · Ctrl+D delete · Esc back · Tab panes · Ctrl+Y copy · Ctrl+C quit "
     };
     let p = Paragraph::new(hint).style(Style::default().fg(Color::DarkGray));
     frame.render_widget(p, area);

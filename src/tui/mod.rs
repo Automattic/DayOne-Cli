@@ -3,7 +3,6 @@ mod app;
 pub mod data;
 mod editor;
 mod event;
-mod external;
 mod markdown;
 mod preview;
 mod ui;
@@ -25,6 +24,7 @@ use crossterm::terminal::{
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
+use crate::external_editor as external;
 use crate::store::sqlite::Store;
 use crate::tui::app::{App, ExternalEditOutcome, ExternalEditRequest, kept_notice};
 use crate::tui::event::translate;

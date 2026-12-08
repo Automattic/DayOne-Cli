@@ -12,6 +12,7 @@ mod diagnostics;
 mod entry;
 mod entry_embeddings;
 mod env_util;
+mod external_editor;
 mod http;
 mod models;
 mod store;
