@@ -405,8 +405,8 @@ impl EntryEditor {
     /// Soft-wrap every logical line to `width` columns at whitespace boundaries,
     /// falling back to hard breaks for tokens longer than `width`. Rows for
     /// each non-empty line form a contiguous partition of `0..line.len()`, with
-    /// breaking whitespace kept at the end of the wrapped row. An empty logical
-    /// line yields one zero-length row.
+    /// breaking whitespace kept at the end of the wrapped row if it fits.
+    /// An empty logical line yields one zero-length row.
     pub fn layout(&self, width: usize) -> Vec<VisualRow> {
         let width = width.max(1);
         let mut rows = Vec::new();
@@ -504,17 +504,10 @@ fn wrap_line(line: usize, chars: &[char], width: usize, out: &mut Vec<VisualRow>
 
         let end = start + width;
         let window = &chars[start..end];
-        let has_non_ws = window.iter().any(|ch| !ch.is_whitespace());
 
-        let len = if has_non_ws && chars[end].is_whitespace() {
-            // Word ended cleanly at `width` (or trailing whitespace already
-            // reached `width`): keep the full trailing whitespace run on this
-            // row so the next row starts on the next word with no leading gap.
-            let mut break_at = end;
-            while break_at < chars.len() && chars[break_at].is_whitespace() {
-                break_at += 1;
-            }
-            break_at - start
+        let len = if chars[end].is_whitespace() {
+            // Wrap excess spaces so the cursor can reach each one on screen.
+            width
         } else if let Some(rel_ws) = window.iter().rposition(|ch| ch.is_whitespace()) {
             let has_non_ws_before = window[..rel_ws].iter().any(|ch| !ch.is_whitespace());
             if has_non_ws_before {
@@ -684,13 +677,20 @@ mod tests {
     }
 
     #[test]
-    fn soft_wrap_exact_width_word_hangs_trailing_spaces() {
-        assert_eq!(wrapped_strings("hello world", 5), vec!["hello ", "world"]);
-        assert_eq!(
-            wrapped_strings("hello   world", 5),
-            vec!["hello   ", "world"]
-        );
-        assert_eq!(wrapped_strings("hello   ", 5), vec!["hello   "]);
+    fn soft_wrap_keeps_overflow_spaces_visible() {
+        assert_eq!(wrapped_strings("five   next", 6), vec!["five  ", " next"]);
+        assert_eq!(wrapped_strings("hello   ", 5), vec!["hello", "   "]);
+
+        let mut e = EntryEditor::new("j".into(), "e".into(), "five   next");
+        e.wrap_width = 6;
+        let rows = e.layout(6);
+        e.click(5, 0);
+        e.move_cursor(Move::Right, true);
+        assert_eq!(e.cursor_screen(&rows, 6), (1, 0));
+        assert_eq!(e.selected_text().as_deref(), Some(" "));
+        e.move_cursor(Move::Right, true);
+        assert_eq!(e.cursor_screen(&rows, 6), (1, 1));
+        assert_eq!(e.selected_text().as_deref(), Some("  "));
     }
 
     #[test]
@@ -773,7 +773,7 @@ mod tests {
                 let rows = e.layout(width);
                 prop_assert!(!rows.is_empty());
 
-                // 1. Contiguous partition per logical line & no visible overflow.
+                // 1. Contiguous partition per logical line, with all characters in view.
                 let mut row_idx = 0;
                 for line in 0..e.lines.len() {
                     let chars = e.line_chars(line);
@@ -788,13 +788,7 @@ mod tests {
                         prop_assert_eq!(r.line, line);
                         prop_assert_eq!(r.start, expected_start);
                         prop_assert!(r.len >= 1);
-                        let slice = &chars[r.start..r.start + r.len];
-                        let visible_len = slice
-                            .iter()
-                            .rposition(|ch| !ch.is_whitespace())
-                            .map(|i| i + 1)
-                            .unwrap_or(0);
-                        prop_assert!(visible_len <= width);
+                        prop_assert!(r.len <= width);
                         expected_start += r.len;
                         row_idx += 1;
                     }
