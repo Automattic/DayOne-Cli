@@ -449,8 +449,8 @@ struct EntryWriteCliArgs {
     tags: Vec<String>,
 
     /// IANA display time zone, such as Europe/Athens. Does not change the --date instant.
-    #[arg(long, conflicts_with = "all_day")]
-    time_zone: Option<chrono_tz::Tz>,
+    #[arg(long, conflicts_with = "all_day", value_parser = parse_display_time_zone)]
+    time_zone: Option<String>,
 
     /// Set or clear the star. Omit to preserve the current value.
     #[arg(long, action = clap::ArgAction::Set)]
@@ -483,6 +483,14 @@ struct EntryWriteCliArgs {
     /// Street address for the replacement location. Requires coordinates.
     #[arg(long, requires = "latitude")]
     street_address: Option<String>,
+}
+
+fn parse_display_time_zone(value: &str) -> Result<String, &'static str> {
+    // Factory is a tzdb placeholder. Require the exact spelling for display zones.
+    match jiff_tzdb::get(value) {
+        Some((name, _)) if name == value && name != "Factory" => Ok(value.to_owned()),
+        _ => Err("expected a valid IANA time zone name with exact capitalization"),
+    }
 }
 
 #[derive(Debug, Args)]

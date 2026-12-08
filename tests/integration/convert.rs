@@ -78,6 +78,7 @@ md_roundtrip_test!(roundtrip_md_10, "10");
 md_roundtrip_test!(roundtrip_md_11, "11");
 md_roundtrip_test!(roundtrip_md_13, "13");
 md_roundtrip_test!(roundtrip_md_14, "14");
+md_roundtrip_test!(roundtrip_md_19, "19");
 md_roundtrip_test!(roundtrip_md_20, "20");
 md_roundtrip_test!(roundtrip_md_21, "21");
 

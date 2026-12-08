@@ -435,6 +435,10 @@ fn entry_write_metadata_round_trips_and_preserves_omitted_fields() {
     let timed_with_zone = write(&["--date", "2026-03-30T16:45:00Z", "--time-zone", "UTC"]);
     assert_eq!(timed_with_zone["timeZone"], "UTC");
     assert_eq!(timed_with_zone["date"], 1774889100000_f64);
+
+    let timed_with_alias = write(&["--time-zone", "US/Eastern"]);
+    assert_eq!(timed_with_alias["timeZone"], "US/Eastern");
+    assert_eq!(timed_with_alias["date"], timed_with_zone["date"]);
 }
 
 #[test]
@@ -500,6 +504,8 @@ fn entry_write_metadata_rejects_invalid_input_without_changing_saved_work() {
         (&["--time-zone", "Not/A_Zone"], "--time-zone"),
         (&["--time-zone", "+02:00"], "--time-zone"),
         (&["--time-zone", ""], "--time-zone"),
+        (&["--time-zone", "europe/athens"], "--time-zone"),
+        (&["--time-zone", "Factory"], "--time-zone"),
         (&["--starred", "maybe"], "--starred"),
         (&["--latitude", "12"], "--longitude"),
         (&["--longitude", "34"], "--latitude"),
