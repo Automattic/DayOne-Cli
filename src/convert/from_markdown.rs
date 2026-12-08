@@ -251,7 +251,7 @@ fn walk_node<'a>(node: &'a AstNode<'a>, blocks: &mut Vec<Block>, ctx: &WalkConte
                 }
             }
         }
-        NodeValue::ThematicBreak => {
+        NodeValue::ThematicBreak(_) => {
             blocks.push(Block::Embedded(EmbeddedContent::HorizontalRule));
         }
         NodeValue::Table(_) => {
@@ -339,21 +339,21 @@ fn collect_inline_spans_with_attrs<'a>(
                 highlight: attrs.highlight,
             });
         }
-        NodeValue::Strong => {
+        NodeValue::Strong(_) => {
             let mut child_attrs = attrs.clone();
             child_attrs.bold = true;
             for child in node.children() {
                 collect_inline_spans_with_attrs(child, spans, &child_attrs);
             }
         }
-        NodeValue::Emph => {
+        NodeValue::Emph(_) => {
             let mut child_attrs = attrs.clone();
             child_attrs.italic = true;
             for child in node.children() {
                 collect_inline_spans_with_attrs(child, spans, &child_attrs);
             }
         }
-        NodeValue::Strikethrough => {
+        NodeValue::Strikethrough(_) => {
             let mut child_attrs = attrs.clone();
             child_attrs.strikethrough = true;
             for child in node.children() {
@@ -468,7 +468,7 @@ fn collect_table_rows<'a>(table_node: &'a AstNode<'a>) -> Vec<Vec<TableCell>> {
         .children()
         .map(|row_node| {
             let header = match &row_node.data.borrow().value {
-                NodeValue::TableRow(h) => *h,
+                NodeValue::TableRow(row) => row.header,
                 _ => false,
             };
             row_node
