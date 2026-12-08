@@ -14,12 +14,12 @@ embeddings = ["dep:fastembed"]
 anyhow = "1"
 aes-gcm = "0.11"
 base64 = "0.23"
-chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "7"
 flate2 = "1"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 hostname = "0.4"
+jiff-tzdb = "1"
 pbkdf2 = "0.13"
 reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "native-tls", "query"] }
 rpassword = "7"

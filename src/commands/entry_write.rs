@@ -29,7 +29,7 @@ pub struct EntryWriteArgs {
     pub attachments: Vec<PathBuf>,
     pub attachment_types: Vec<MediaType>,
     pub tags: Vec<String>,
-    pub time_zone: Option<chrono_tz::Tz>,
+    pub time_zone: Option<String>,
     pub starred: Option<bool>,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
@@ -126,7 +126,7 @@ pub async fn execute(
                 "--time-zone cannot be set on an all-day entry; use an RFC3339 --date for a timed entry"
             );
         }
-        entry_content["timeZone"] = Value::String(time_zone.name().to_owned());
+        entry_content["timeZone"] = Value::String(time_zone);
     }
     if let Some(starred) = args.starred {
         entry_content["starred"] = Value::Bool(starred);
