@@ -561,7 +561,15 @@ dayone doctor > dayone-doctor.json
 
 The top-level `status` and `check_counts` support quick triage. Checks report `pass`, `finding`, `fail`, or `not_run`: findings need user context, while failures identify concrete breakage. Individual findings use stable codes plus impact and suggested action; configuration details distinguish an actual config file from built-in fallback defaults.
 
-The `embedding_index` check counts missing, stale, and current source hashes for live entries with searchable text. It suggests `dayone embeddings recalculate-entries` when the index is incomplete. It does not download or initialize a model, validate vector contents, or verify model runtime health. Its results contain aggregate counts only. Doctor retains its report-only exit behavior: inspect the JSON status and findings, not the exit code, for local problems.
+The `embedding_index` check counts missing, stale, and current source hashes for live entries with searchable text. It reports counts only and does not load the model or validate stored vectors. Check the JSON status and findings for local problems.
+
+If `doctor` reports missing or stale embeddings, repair them without a sync:
+
+```bash
+dayone embeddings recalculate-entries --only-outdated
+```
+
+This command skips entries whose stored hash matches their current searchable text. Add `--journal-id` or `--entry-id` to limit the repair. The JSON field `recalculated` counts the embeddings that the command replaced or added. Omit `--only-outdated` to rebuild all eligible embeddings in the selected scope.
 
 Raw journal and entry IDs are excluded by default. For deliberate local investigation, `dayone doctor --include-private-identifiers` includes them and marks the report private; journal names and entry content remain excluded.
 
