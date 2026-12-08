@@ -49,12 +49,27 @@ impl AnalyticsConfig {
     }
 }
 
+/// User preferences stored in `config.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct PreferencesConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor: Option<String>,
+}
+
+impl PreferencesConfig {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 /// Top-level application configuration persisted as TOML.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppConfig {
     pub version: u32,
     pub active_profile: String,
     pub profiles: BTreeMap<String, ProfileConfig>,
+    #[serde(default, skip_serializing_if = "PreferencesConfig::is_default")]
+    pub preferences: PreferencesConfig,
     #[serde(default)]
     pub analytics: AnalyticsConfig,
 }
@@ -89,6 +104,7 @@ impl AppConfig {
             version: 1,
             active_profile: active.to_owned(),
             profiles,
+            preferences: PreferencesConfig::default(),
             analytics: AnalyticsConfig::default(),
         }
     }
@@ -364,6 +380,47 @@ mod tests {
         let dir = test_config_dir("missing");
         let loaded = AppConfig::load(dir.path()).unwrap();
         assert_eq!(loaded, AppConfig::default_config());
+    }
+
+    #[test]
+    fn load_defaults_missing_preferences() {
+        let dir = test_config_dir("missing-preferences");
+        fs::write(
+            dir.path().join("config.toml"),
+            r#"
+version = 1
+active_profile = "staging"
+
+[profiles.staging]
+base_url = "https://stg.dayone.me"
+"#,
+        )
+        .unwrap();
+
+        let loaded = AppConfig::load(dir.path()).unwrap();
+        assert_eq!(loaded.preferences, PreferencesConfig::default());
+    }
+
+    #[test]
+    fn load_reads_editor_preference() {
+        let dir = test_config_dir("editor-preference");
+        fs::write(
+            dir.path().join("config.toml"),
+            r#"
+version = 1
+active_profile = "staging"
+
+[preferences]
+editor = "hx"
+
+[profiles.staging]
+base_url = "https://stg.dayone.me"
+"#,
+        )
+        .unwrap();
+
+        let loaded = AppConfig::load(dir.path()).unwrap();
+        assert_eq!(loaded.preferences.editor.as_deref(), Some("hx"));
     }
 
     #[test]

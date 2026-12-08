@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+use std::path::Path;
 
 use anyhow::Result;
 use lru::LruCache;
@@ -7,6 +8,8 @@ use lru::LruCache;
 use crate::entry::attachments::{normalize_or_generate_entry_id, now_epoch_ms};
 use crate::entry::body::build_entry_content;
 use crate::entry::persistence::enqueue_entry_and_media_outbox;
+use crate::external_editor as external;
+use crate::store::entries::json::EntryRowRecord;
 use crate::store::sqlite::Store;
 use crate::tui::actions;
 use crate::tui::data::{
@@ -88,6 +91,46 @@ enum PendingConfirm {
     Quit,
 }
 
+/// A request to edit an entry in the user's external editor. `App` only
+/// records it: the TUI loop owns the terminal, so it runs the editor and hands
+/// the result back through `App::finish_external_edit`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalEditRequest {
+    journal_id: String,
+    entry_id: String,
+    /// The text handed to the editor.
+    pub text: String,
+    /// The entry's stored row when the editor opened, so a change that lands
+    /// meanwhile (say, a sync that edits or deletes it) isn't overwritten.
+    snapshot: EntrySnapshot,
+    /// True when `text` came from the built-in editor's buffer.
+    from_builtin: bool,
+}
+
+/// An entry's stored row, or `None` when there is no row. Comparing whole
+/// rows catches a concurrent edit even when the entry has no
+/// `user_edit_date`, a delete, and a sync moving the entry to another journal
+/// id (say, a pending journal getting its server id).
+type EntrySnapshot = Option<EntryRowRecord>;
+
+/// How the external editor run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExternalEditOutcome {
+    /// The editor exited normally; this is the file's text.
+    Edited(String),
+    /// The editor couldn't start or exited with an error: treated as a cancel.
+    Failed(String),
+    /// The editor exited normally but its file couldn't be read back (say,
+    /// it isn't UTF-8). The file may hold the user's edit, so it is kept.
+    Unreadable(String),
+}
+
+/// A notice for unsaved text kept on disk. The path comes first: the footer
+/// is one line, and the path is what the user must not lose to clipping.
+pub fn kept_notice(path: &Path, why: &str) -> String {
+    format!("text kept in {} ({why})", path.display())
+}
+
 /// The user's answer to an unsaved-changes prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConfirmChoice {
@@ -112,6 +155,9 @@ pub struct App {
     pub middle_index_chat: usize,
     pub right_scroll: u16,
     pub status: Option<String>,
+    /// A message that must not time out like `status`, because it says where
+    /// unsaved text was kept. Shown until the next key press dismisses it.
+    pub notice: Option<String>,
     pub pane_rects: PaneRects,
     /// Rendered row count per middle-pane item, populated by `ui::draw_middle`
     /// on every frame. Used by `Action::ClickMiddle` to map a pane-relative
@@ -128,6 +174,8 @@ pub struct App {
     /// Set while an unsaved-changes prompt is up, blocking edit input until the
     /// user picks save / discard / keep-editing.
     pending_confirm: Option<PendingConfirm>,
+    /// Set by Ctrl+O until the TUI loop takes it and runs the editor.
+    pending_external_edit: Option<ExternalEditRequest>,
 }
 
 impl App {
@@ -155,6 +203,7 @@ impl App {
             middle_index_chat: 0,
             right_scroll: 0,
             status: None,
+            notice: None,
             pane_rects: PaneRects::default(),
             middle_row_heights: Vec::new(),
             right_selection: None,
@@ -163,6 +212,7 @@ impl App {
             should_quit: false,
             editor: None,
             pending_confirm: None,
+            pending_external_edit: None,
         })
     }
 
@@ -283,6 +333,7 @@ impl App {
                 }
             }
             Action::NewEntry => self.new_entry(store),
+            Action::OpenExternalEditor => self.request_external_edit(store),
             Action::EnterEdit => self.edit_or_open(store),
             Action::EditInsertChar(c) => {
                 if let Some(ed) = self.editor.as_mut() {
@@ -458,28 +509,190 @@ impl App {
         match Self::persist_entry_body(store, &journal_id, &entry_id, body.clone()) {
             Ok(()) => {
                 ed.mark_saved();
-                // Keep the in-memory caches consistent so the rendered view and
-                // middle-pane preview reflect the edit immediately.
-                self.entry_bodies.put(
-                    entry_id.clone(),
-                    EntryBody {
-                        body_markdown: body,
-                    },
-                );
-                self.reload_current_entries(store);
-                // Point the middle-pane selection at the saved entry so a newly
-                // created entry is highlighted and rendered on exit.
-                if let Some(pos) = self
-                    .entries_by_journal
-                    .get(&journal_id)
-                    .and_then(|list| list.iter().position(|e| e.id == entry_id))
-                {
-                    self.middle_index_entries.insert(journal_id, pos);
-                }
+                self.after_save(store, journal_id, entry_id, body);
                 self.status = Some("saved (queued for sync)".to_string());
             }
             Err(e) => self.status = Some(format!("save failed: {e}")),
         }
+    }
+
+    /// Bring the in-memory caches in line with a body just saved, so the
+    /// rendered view and middle-pane preview reflect it immediately.
+    fn after_save(&mut self, store: &Store, journal_id: String, entry_id: String, body: String) {
+        self.entry_bodies.put(
+            entry_id.clone(),
+            EntryBody {
+                body_markdown: body,
+            },
+        );
+        self.reload_current_entries(store);
+        // Point the middle-pane selection at the saved entry so a newly
+        // created entry is highlighted and rendered on exit.
+        if let Some(pos) = self
+            .entries_by_journal
+            .get(&journal_id)
+            .and_then(|list| list.iter().position(|e| e.id == entry_id))
+        {
+            self.middle_index_entries.insert(journal_id, pos);
+        }
+    }
+
+    /// Ctrl+O. From the built-in editor, hand over its buffer, saved or not;
+    /// otherwise the selected journal entry's body.
+    fn request_external_edit(&mut self, store: &Store) {
+        let (journal_id, entry_id, text, from_builtin) = match self.editor.as_ref() {
+            Some(ed) => (
+                ed.journal_id.clone(),
+                ed.entry_id.clone(),
+                ed.to_text(),
+                true,
+            ),
+            None => {
+                let Some((entry_id, body)) = self.current_entry_body(store) else {
+                    self.status = Some("external edit: select an entry first".to_string());
+                    return;
+                };
+                let Some(journal_id) = self.current_journal_id().map(str::to_owned) else {
+                    return;
+                };
+                (journal_id, entry_id, body, false)
+            }
+        };
+        let snapshot = match Self::entry_snapshot(store, &entry_id) {
+            Ok(snapshot) => snapshot,
+            Err(e) => {
+                self.status = Some(format!("external edit failed: {e}"));
+                return;
+            }
+        };
+        // Refuse now what the save would refuse, rather than after the user
+        // has written their edit.
+        if let Err(e) = Self::check_entry_editable(&entry_id, &snapshot) {
+            self.status = Some(format!("external edit: {e}"));
+            return;
+        }
+        // The text may change under a mouse selection; drop it, as entering
+        // the built-in editor does.
+        self.right_selection = None;
+        self.pending_external_edit = Some(ExternalEditRequest {
+            journal_id,
+            entry_id,
+            text,
+            snapshot,
+            from_builtin,
+        });
+    }
+
+    /// Run the save's own content build as a dry run, so an entry it would
+    /// refuse (say, for unsupported feature flags) is refused up front. An
+    /// entry not in the store yet is new, and always editable.
+    fn check_entry_editable(entry_id: &str, snapshot: &EntrySnapshot) -> Result<()> {
+        let Some(record) = snapshot else {
+            return Ok(());
+        };
+        // `persist_entry_body` treats an unparseable row as absent; so do we.
+        let Ok(existing) = serde_json::from_str::<serde_json::Value>(&record.data_json) else {
+            return Ok(());
+        };
+        build_entry_content(
+            Some(&existing),
+            record.extra_fields_json.as_deref(),
+            entry_id,
+            String::new(),
+            None,
+            now_epoch_ms(),
+            &[],
+        )?;
+        Ok(())
+    }
+
+    fn entry_snapshot(store: &Store, entry_id: &str) -> Result<EntrySnapshot> {
+        // One query, so the snapshot is a consistent view of the row.
+        Ok(store.get_entry_row_record(entry_id)?)
+    }
+
+    /// Raise a notice that the edited text was kept, not saved. Clears any
+    /// earlier status so it can't reappear once the notice is dismissed.
+    fn keep_text_notice(&mut self, temp_path: &Path, why: &str) {
+        self.status = None;
+        self.notice = Some(kept_notice(temp_path, why));
+    }
+
+    /// Clear a notice, if one is up. Returns true when there was one, so the
+    /// key press that dismissed it does nothing else.
+    pub fn dismiss_notice(&mut self) -> bool {
+        self.notice.take().is_some()
+    }
+
+    /// Hand the pending external-edit request, if any, to the TUI loop.
+    pub fn take_external_edit(&mut self) -> Option<ExternalEditRequest> {
+        self.pending_external_edit.take()
+    }
+
+    /// Apply the result of an external editor run. Returns true when the temp
+    /// file at `temp_path` should be kept, because it holds text that wasn't
+    /// saved; a notice then names the path.
+    pub fn finish_external_edit(
+        &mut self,
+        store: &Store,
+        request: ExternalEditRequest,
+        outcome: ExternalEditOutcome,
+        temp_path: &Path,
+    ) -> bool {
+        let text = match outcome {
+            ExternalEditOutcome::Edited(text) => external::normalize_edited(&request.text, &text),
+            ExternalEditOutcome::Failed(e) => {
+                self.status = Some(format!("external editor failed, nothing saved: {e}"));
+                return false;
+            }
+            ExternalEditOutcome::Unreadable(e) => {
+                self.keep_text_notice(temp_path, &format!("not saved: {e}"));
+                return true;
+            }
+        };
+        if text.trim().is_empty() {
+            self.status = Some("external edit canceled: empty text".to_string());
+            return false;
+        }
+        if external::is_unchanged(&request.text, &text) {
+            self.status = Some("external edit: no changes".to_string());
+            return false;
+        }
+        match Self::entry_snapshot(store, &request.entry_id) {
+            Ok(snapshot) if snapshot == request.snapshot => {}
+            Ok(_) => {
+                self.keep_text_notice(
+                    temp_path,
+                    "not saved: the entry changed while the editor was open",
+                );
+                return true;
+            }
+            Err(e) => {
+                self.keep_text_notice(temp_path, &format!("save failed: {e}"));
+                return true;
+            }
+        }
+        let ExternalEditRequest {
+            journal_id,
+            entry_id,
+            from_builtin,
+            ..
+        } = request;
+        if let Err(e) = Self::persist_entry_body(store, &journal_id, &entry_id, text.clone()) {
+            self.keep_text_notice(temp_path, &format!("save failed: {e}"));
+            return true;
+        }
+        if from_builtin {
+            // The built-in buffer is now stale: replace it with what was saved.
+            self.editor = Some(EntryEditor::new(
+                journal_id.clone(),
+                entry_id.clone(),
+                &text,
+            ));
+        }
+        self.after_save(store, journal_id, entry_id, text);
+        self.status = Some("saved from external editor (queued for sync)".to_string());
+        false
     }
 
     fn persist_entry_body(
@@ -1619,5 +1832,325 @@ mod tests {
 
         assert!(app.should_quit);
         assert!(!app.is_confirming());
+    }
+
+    /// Helper: an app with one entry selected and the content pane focused.
+    fn app_with_entry(store: &Store, body: &str) -> App {
+        upsert_journal(store, "journal-1", "Journal");
+        upsert_entry(store, "entry-1", "journal-1", 1_000, body);
+        let mut app = App::new("staging".to_string(), STAGING_URL, store).expect("app");
+        app.focus = Focus::Right;
+        app.ensure_middle_loaded(store);
+        app.ensure_right_loaded(store);
+        app
+    }
+
+    fn take_request(app: &mut App, store: &Store) -> ExternalEditRequest {
+        app.apply(Action::OpenExternalEditor, store);
+        app.take_external_edit().expect("external edit requested")
+    }
+
+    fn edited(text: &str) -> ExternalEditOutcome {
+        ExternalEditOutcome::Edited(text.to_string())
+    }
+
+    fn outbox_len(store: &Store) -> usize {
+        store
+            .lease_outbox_items(i64::MAX, 10)
+            .expect("outbox")
+            .len()
+    }
+
+    #[test]
+    fn external_edit_saves_changed_text() {
+        let (_dir, store) = test_store();
+        let mut app = app_with_entry(&store, "hi");
+        let request = take_request(&mut app, &store);
+        assert_eq!(request.text, "hi");
+        assert!(app.take_external_edit().is_none(), "request is taken once");
+
+        // Editors add a trailing newline; it isn't part of the edit.
+        let keep = app.finish_external_edit(&store, request, edited("hi there\n"), Path::new("t"));
+        assert!(!keep);
+        assert_eq!(entry_body_in_store(&store, "entry-1"), "hi there");
+        assert_eq!(outbox_len(&store), 1);
+        assert_eq!(
+            app.entry_bodies
+                .peek("entry-1")
+                .map(|b| b.body_markdown.as_str()),
+            Some("hi there")
+        );
+        assert!(app.editor.is_none());
+    }
+
+    #[test]
+    fn external_edit_without_changes_or_with_empty_text_writes_nothing() {
+        let (_dir, store) = test_store();
+        let mut app = app_with_entry(&store, "hi");
+        for (outcome, status) in [
+            (edited("hi\n"), "external edit: no changes"),
+            (edited(" \n\n"), "external edit canceled: empty text"),
+        ] {
+            let request = take_request(&mut app, &store);
+            assert!(!app.finish_external_edit(&store, request, outcome, Path::new("t")));
+            assert_eq!(app.status.as_deref(), Some(status));
+        }
+        let request = take_request(&mut app, &store);
+        let failed = ExternalEditOutcome::Failed("`vi` exited with 1".to_string());
+        assert!(!app.finish_external_edit(&store, request, failed, Path::new("t")));
+        assert!(app.status.as_deref().unwrap().contains("nothing saved"));
+
+        assert_eq!(entry_body_in_store(&store, "entry-1"), "hi");
+        assert_eq!(outbox_len(&store), 0);
+    }
+
+    #[test]
+    fn external_edit_does_not_overwrite_a_concurrent_change() {
+        let (_dir, store) = test_store();
+        let mut app = app_with_entry(&store, "hi");
+        let request = take_request(&mut app, &store);
+        // A sync lands while the editor is open.
+        store
+            .upsert_entry_json_row_with_edit_date(
+                "entry-1",
+                "journal-1",
+                Some("2026-12-01T00:00:00.000Z"),
+                Some("2026-12-01T00:00:00.000Z"),
+                None,
+                r#"{"id":"entry-1","journal_id":"journal-1","date":1000,"body":"from phone"}"#,
+            )
+            .expect("concurrent edit");
+
+        let keep =
+            app.finish_external_edit(&store, request, edited("mine"), Path::new("/tmp/x.md"));
+        assert!(keep, "unsaved text stays in the temp file");
+        // The path goes in a notice, which the status timer doesn't clear.
+        assert!(app.notice.as_deref().unwrap().contains("/tmp/x.md"));
+        assert!(app.dismiss_notice());
+        assert!(app.notice.is_none());
+        assert!(!app.dismiss_notice());
+        assert_eq!(entry_body_in_store(&store, "entry-1"), "from phone");
+        assert_eq!(outbox_len(&store), 0);
+    }
+
+    #[test]
+    fn external_edit_from_builtin_editor_hands_over_unsaved_buffer() {
+        let (_dir, store) = test_store();
+        let mut app = dirty_editor(&store, "abc", "def");
+        let request = take_request(&mut app, &store);
+        assert_eq!(request.text, "abcdef");
+
+        // A canceled run leaves the built-in buffer, still unsaved, as it was.
+        assert!(!app.finish_external_edit(&store, request, edited(""), Path::new("t")));
+        let ed = app.editor.as_ref().expect("still editing");
+        assert!(ed.is_dirty());
+        assert_eq!(ed.to_text(), "abcdef");
+
+        let request = take_request(&mut app, &store);
+        assert!(!app.finish_external_edit(&store, request, edited("abcdefg"), Path::new("t")));
+        assert_eq!(entry_body_in_store(&store, "entry-1"), "abcdefg");
+        // The built-in editor now holds the saved text, clean.
+        let ed = app.editor.as_ref().expect("still editing");
+        assert!(!ed.is_dirty());
+        assert_eq!(ed.to_text(), "abcdefg");
+    }
+
+    #[test]
+    fn external_edit_needs_a_journal_entry() {
+        let (_dir, store) = test_store();
+        upsert_journal(&store, "journal-1", "Journal");
+        let mut app = App::new("staging".to_string(), STAGING_URL, &store).expect("app");
+        app.ensure_middle_loaded(&store);
+        app.apply(Action::OpenExternalEditor, &store);
+        assert!(app.take_external_edit().is_none());
+        assert_eq!(
+            app.status.as_deref(),
+            Some("external edit: select an entry first")
+        );
+    }
+
+    #[test]
+    fn external_edit_refuses_an_unsupported_entry_before_opening() {
+        let (_dir, store) = test_store();
+        upsert_journal(&store, "journal-1", "Journal");
+        // Pinned (0x200): a flag the save path refuses to rewrite.
+        store
+            .upsert_entry_json_row(
+                "entry-1",
+                "journal-1",
+                Some("2026-05-01T00:00:00.000Z"),
+                None,
+                r#"{"id":"entry-1","journal_id":"journal-1","date":1000,"body":"pinned","featureFlags":"200"}"#,
+            )
+            .expect("entry");
+        let mut app = App::new("staging".to_string(), STAGING_URL, &store).expect("app");
+        app.focus = Focus::Right;
+        app.ensure_middle_loaded(&store);
+        app.ensure_right_loaded(&store);
+
+        app.apply(Action::OpenExternalEditor, &store);
+        assert!(app.take_external_edit().is_none(), "editor never opens");
+        let status = app.status.as_deref().unwrap();
+        assert!(status.contains("unsupported feature flags"), "{status}");
+    }
+
+    #[test]
+    fn external_edit_catches_a_journal_id_remap() {
+        // A sync gives a pending journal its server id, rewriting the entry's
+        // journal_id column but not its data_json or edit date.
+        let (_dir, store) = test_store();
+        let mut app = app_with_entry(&store, "hi");
+        let request = take_request(&mut app, &store);
+        store
+            .remap_journal_id("journal-1", "journal-2")
+            .expect("remap");
+
+        assert!(app.finish_external_edit(&store, request, edited("mine"), Path::new("t")));
+        let record = store.get_entry_row_record("entry-1").unwrap().unwrap();
+        assert_eq!(record.journal_id, "journal-2", "not moved back");
+        assert_eq!(entry_body_in_store(&store, "entry-1"), "hi");
+        assert_eq!(outbox_len(&store), 0);
+    }
+
+    #[test]
+    fn external_edit_catches_a_tombstone_delete() {
+        let (_dir, store) = test_store();
+        let mut app = app_with_entry(&store, "hi");
+        let request = take_request(&mut app, &store);
+        store
+            .upsert_entry_json_row_with_edit_date(
+                "entry-1",
+                "journal-1",
+                Some("2026-12-01T00:00:00.000Z"),
+                Some("2026-12-01T00:00:00.000Z"),
+                Some("2026-12-01T00:00:00.000Z"),
+                r#"{"id":"entry-1","journal_id":"journal-1","date":1000,"body":"hi","deleted_at":"2026-12-01T00:00:00.000Z"}"#,
+            )
+            .expect("tombstone");
+
+        assert!(app.finish_external_edit(&store, request, edited("mine"), Path::new("t")));
+        assert_eq!(outbox_len(&store), 0);
+    }
+
+    #[test]
+    fn a_kept_text_notice_clears_an_earlier_status() {
+        // Otherwise dismissing the notice would bring back, say, an earlier
+        // "saved" message.
+        let (_dir, store) = test_store();
+        let mut app = app_with_entry(&store, "hi");
+        let request = take_request(&mut app, &store);
+        app.status = Some("saved (queued for sync)".to_string());
+        upsert_entry(&store, "entry-1", "journal-1", 1_000, "from phone");
+
+        assert!(app.finish_external_edit(&store, request, edited("mine"), Path::new("t")));
+        assert!(app.notice.is_some());
+        assert!(app.status.is_none());
+    }
+
+    #[test]
+    fn external_edit_catches_a_change_or_delete_to_an_entry_without_edit_date() {
+        // The fixture rows carry no `user_edit_date`, as synced rows without a
+        // revision edit date don't.
+        let (_dir, store) = test_store();
+        let mut app = app_with_entry(&store, "hi");
+        assert_eq!(store.get_entry_user_edit_date("entry-1").unwrap(), None);
+
+        let request = take_request(&mut app, &store);
+        upsert_entry(&store, "entry-1", "journal-1", 1_000, "from phone");
+        assert!(app.finish_external_edit(&store, request, edited("mine"), Path::new("t")));
+        assert_eq!(entry_body_in_store(&store, "entry-1"), "from phone");
+        app.dismiss_notice();
+
+        let request = take_request(&mut app, &store);
+        store
+            .delete_local_entry("journal-1", "entry-1")
+            .expect("delete");
+        assert!(app.finish_external_edit(&store, request, edited("mine"), Path::new("t")));
+        assert!(
+            store
+                .get_entry_json_row_with_extra_fields("entry-1")
+                .unwrap()
+                .is_none(),
+            "a deleted entry is not brought back"
+        );
+        assert_eq!(outbox_len(&store), 0);
+    }
+
+    #[test]
+    fn external_edit_of_a_new_entry_creates_it_or_leaves_nothing() {
+        let (_dir, store) = test_store();
+        upsert_journal(&store, "journal-1", "Journal");
+        let mut app = App::new("staging".to_string(), STAGING_URL, &store).expect("app");
+        app.apply(Action::NewEntry, &store);
+        let entry_id = app.editor.as_ref().expect("new entry").entry_id.clone();
+
+        let request = take_request(&mut app, &store);
+        assert_eq!(request.text, "");
+        assert!(!app.finish_external_edit(&store, request, edited("\n"), Path::new("t")));
+        assert!(
+            store
+                .get_entry_json_row_with_extra_fields(&entry_id)
+                .unwrap()
+                .is_none()
+        );
+
+        let request = take_request(&mut app, &store);
+        assert!(!app.finish_external_edit(&store, request, edited("Fresh\n"), Path::new("t")));
+        assert_eq!(entry_body_in_store(&store, &entry_id), "Fresh");
+        assert_eq!(outbox_len(&store), 1);
+    }
+
+    #[test]
+    fn external_edit_keeps_an_unreadable_file_and_names_it_first() {
+        let (_dir, store) = test_store();
+        let mut app = app_with_entry(&store, "hi");
+        let request = take_request(&mut app, &store);
+        let outcome = ExternalEditOutcome::Unreadable("stream did not contain valid UTF-8".into());
+        assert!(app.finish_external_edit(&store, request, outcome, Path::new("/tmp/d/entry.md")));
+        let notice = app.notice.as_deref().unwrap();
+        assert!(
+            notice.starts_with("text kept in /tmp/d/entry.md"),
+            "{notice}"
+        );
+        assert_eq!(entry_body_in_store(&store, "entry-1"), "hi");
+    }
+
+    #[test]
+    fn external_edit_ignores_line_ending_changes_to_crlf_text() {
+        let (_dir, store) = test_store();
+        let mut app = app_with_entry(&store, "hi");
+        let mut request = take_request(&mut app, &store);
+        request.text = "a\r\nb".to_string();
+        assert!(!app.finish_external_edit(&store, request, edited("a\nb\n"), Path::new("t")));
+        assert_eq!(app.status.as_deref(), Some("external edit: no changes"));
+        assert_eq!(outbox_len(&store), 0);
+    }
+
+    #[test]
+    fn external_edit_clears_a_stale_text_selection() {
+        let (_dir, store) = test_store();
+        let mut app = app_with_entry(&store, "hi");
+        app.right_selection = Some(TextSelection {
+            anchor_col: 0,
+            anchor_line: 0,
+            focus_col: 1,
+            focus_line: 0,
+            dragging: false,
+        });
+        take_request(&mut app, &store);
+        assert!(app.right_selection.is_none());
+    }
+
+    #[test]
+    fn external_edit_is_refused_in_daily_chat() {
+        let (_dir, store) = test_store();
+        let mut app = app_with_entry(&store, "hi");
+        app.sidebar = SidebarSection::DailyChat;
+        app.apply(Action::OpenExternalEditor, &store);
+        assert!(app.take_external_edit().is_none());
+        assert_eq!(
+            app.status.as_deref(),
+            Some("external edit: select an entry first")
+        );
     }
 }

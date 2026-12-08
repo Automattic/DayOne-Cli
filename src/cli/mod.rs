@@ -1,17 +1,17 @@
 use anyhow::{Context, Result, anyhow};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashSet;
-use std::io::Write;
+use std::io::{BufReader, Write};
 use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::commands::{
     auth_key_set, auth_login, auth_logout, auth_setup, comment, context_item_write, daily_chat_add,
-    doctor, embeddings, entry_delete, entry_read, entry_tag, entry_write, export, journal_create,
-    journal_update, list, memory_process, outbox, profile, search, sync, sync_schedule,
-    user_settings_get,
+    doctor, embeddings, entry_delete, entry_edit, entry_new, entry_read, entry_tag, entry_write,
+    export, journal_create, journal_update, list, memory_process, outbox, profile, search, sync,
+    sync_schedule, user_settings_get,
 };
 use crate::config::AppConfig;
 use crate::http::normalize_base_url;
@@ -170,6 +170,10 @@ struct ProfileSetCliArgs {
 #[derive(Debug, Subcommand)]
 enum EntrySubcommand {
     Write(Box<EntryWriteCliArgs>),
+    /// Compose a new entry in an external editor.
+    New(EntryNewCliArgs),
+    /// Edit an existing entry in an external editor.
+    Edit(EntryEditCliArgs),
     /// Fetch a single entry from the local store as full JSON. No network.
     #[command(visible_alias = "get")]
     Read(EntryReadCliArgs),
@@ -504,6 +508,53 @@ struct EntryTagCliArgs {
     /// Remove this exact tag name, after additions. Repeat for multiple tags.
     #[arg(long)]
     remove: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+struct EntryNewCliArgs {
+    #[arg(long)]
+    journal_id: String,
+
+    /// Editor command to run. Defaults to config.toml editor, VISUAL, EDITOR, then a system editor.
+    #[arg(long)]
+    editor: Option<String>,
+
+    #[arg(long)]
+    date: Option<String>,
+
+    #[arg(long, default_value_t = false)]
+    all_day: bool,
+}
+
+#[derive(Debug, Args)]
+#[command(group(
+    ArgGroup::new("entry_edit_target")
+        .required(true)
+        .args(["entry_id", "select"])
+))]
+struct EntryEditCliArgs {
+    #[arg(long)]
+    journal_id: Option<String>,
+
+    #[arg(long, conflicts_with = "select")]
+    entry_id: Option<String>,
+
+    /// Select an entry from a numbered list before opening the editor.
+    #[arg(
+        long,
+        default_value_t = false,
+        requires = "journal_id",
+        conflicts_with = "entry_id"
+    )]
+    select: bool,
+
+    /// Maximum number of entries to show in --select mode.
+    #[arg(long, requires = "select")]
+    limit: Option<usize>,
+
+    /// Editor command to run. Defaults to config.toml editor, VISUAL, EDITOR, then a system editor.
+    #[arg(long)]
+    editor: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -1089,7 +1140,15 @@ pub async fn run(telemetry: &mut crate::telemetry::TelemetryGuard) -> Result<()>
     crate::analytics::init(&config_dir, &mut config, &store, &base_url);
 
     let started = Instant::now();
-    let result = dispatch_command(cli.command, &config_dir, &profile_name, &base_url, &store).await;
+    let result = dispatch_command(
+        cli.command,
+        &config,
+        &config_dir,
+        &profile_name,
+        &base_url,
+        &store,
+    )
+    .await;
 
     // Best-effort, time-bounded analytics: a once-per-invocation lifecycle
     // event followed by a queue flush. Neither can fail the command.
@@ -1107,6 +1166,7 @@ pub async fn run(telemetry: &mut crate::telemetry::TelemetryGuard) -> Result<()>
 
 async fn dispatch_command(
     command: TopLevelCommand,
+    config: &AppConfig,
     config_dir: &std::path::Path,
     profile_name: &str,
     base_url: &str,
@@ -1120,7 +1180,7 @@ async fn dispatch_command(
             unreachable!("handled before dispatch")
         }
         TopLevelCommand::Journal(cmd) => dispatch_journal(base_url, cmd, store).await?,
-        TopLevelCommand::Entry(cmd) => dispatch_entry(base_url, cmd, store).await?,
+        TopLevelCommand::Entry(cmd) => dispatch_entry(base_url, cmd, config, store).await?,
         TopLevelCommand::Embeddings(cmd) => dispatch_embeddings(cmd, store)?,
         TopLevelCommand::DailyChat(cmd) => dispatch_daily_chat(base_url, cmd, store).await?,
         TopLevelCommand::Memory(cmd) => dispatch_memory(base_url, cmd, store).await?,
@@ -1136,7 +1196,12 @@ async fn dispatch_command(
         TopLevelCommand::SyncSchedule(cmd) => {
             dispatch_sync_schedule(cmd, config_dir, profile_name, base_url)?
         }
-        TopLevelCommand::Tui => tui::run(store, profile_name, base_url)?,
+        TopLevelCommand::Tui => tui::run(
+            store,
+            profile_name,
+            base_url,
+            config.preferences.editor.as_deref(),
+        )?,
         TopLevelCommand::Doctor(_) => unreachable!("handled before config initialization"),
         TopLevelCommand::Updates(_) => unreachable!("handled before account initialization"),
     }
@@ -1307,7 +1372,12 @@ async fn dispatch_journal(
     Ok(())
 }
 
-async fn dispatch_entry(base_url: &str, entry_cmd: EntryCommand, store: &Store) -> Result<()> {
+async fn dispatch_entry(
+    base_url: &str,
+    entry_cmd: EntryCommand,
+    config: &AppConfig,
+    store: &Store,
+) -> Result<()> {
     match entry_cmd.command {
         EntrySubcommand::Write(args) => {
             // An explicit `--entry-id` targets an existing entry (edit);
@@ -1386,6 +1456,69 @@ async fn dispatch_entry(base_url: &str, entry_cmd: EntryCommand, store: &Store) 
                     remove: args.remove,
                 },
             )?;
+            print_json(&output)?;
+        }
+        EntrySubcommand::New(args) => {
+            let output = entry_new::execute(
+                store,
+                base_url,
+                entry_new::EntryNewArgs {
+                    journal_id: args.journal_id,
+                    editor: args.editor,
+                    configured_editor: config.preferences.editor.clone(),
+                    date: args.date,
+                    all_day: args.all_day,
+                },
+            )
+            .await?;
+            if output.created {
+                crate::analytics::track(
+                    store,
+                    crate::analytics::Event::EntryCreate,
+                    &[("synced", serde_json::json!(output.synced))],
+                );
+            }
+            print_json(&output)?;
+        }
+        EntrySubcommand::Edit(args) => {
+            let entry_id = if args.select {
+                let journal_id = args
+                    .journal_id
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("--select requires --journal-id"))?;
+                let stdin = std::io::stdin();
+                let mut input = BufReader::new(stdin.lock());
+                let mut output = std::io::stderr();
+                entry_edit::select_entry_id_from_journal(
+                    store,
+                    journal_id,
+                    args.limit.unwrap_or(entry_edit::DEFAULT_SELECT_LIMIT),
+                    &mut input,
+                    &mut output,
+                )?
+            } else {
+                args.entry_id.ok_or_else(|| {
+                    anyhow!("entry edit requires --entry-id unless --select is used")
+                })?
+            };
+            let output = entry_edit::execute(
+                store,
+                base_url,
+                entry_edit::EntryEditArgs {
+                    journal_id: args.journal_id,
+                    entry_id,
+                    editor: args.editor,
+                    configured_editor: config.preferences.editor.clone(),
+                },
+            )
+            .await?;
+            if output.changed {
+                crate::analytics::track(
+                    store,
+                    crate::analytics::Event::EntryEditFinish,
+                    &[("synced", serde_json::json!(output.synced))],
+                );
+            }
             print_json(&output)?;
         }
         EntrySubcommand::Delete(args) => {
@@ -1883,6 +2016,8 @@ fn subcommand_label(command: &TopLevelCommand) -> Option<&'static str> {
             EntrySubcommand::Write(_) => "write",
             EntrySubcommand::Read(_) => "read",
             EntrySubcommand::Tag(_) => "tag",
+            EntrySubcommand::New(_) => "new",
+            EntrySubcommand::Edit(_) => "edit",
             EntrySubcommand::Delete(_) => "delete",
         }),
         TopLevelCommand::Embeddings(cmd) => Some(match cmd.command {
@@ -2441,6 +2576,109 @@ mod tests {
             missing_entry_id.is_err(),
             "entry read should fail without --entry-id"
         );
+    }
+
+    #[test]
+    fn entry_new_parses_with_journal_id_and_editor() {
+        let parsed = Cli::try_parse_from([
+            "dayone",
+            "entry",
+            "new",
+            "--journal-id",
+            "journal-1",
+            "--editor",
+            "hx",
+        ]);
+        assert!(parsed.is_ok(), "entry new should parse");
+    }
+
+    #[test]
+    fn entry_new_requires_journal_id() {
+        let parsed = Cli::try_parse_from(["dayone", "entry", "new", "--editor", "hx"]);
+        assert!(parsed.is_err(), "entry new should require --journal-id");
+    }
+
+    #[test]
+    fn entry_edit_parses_with_entry_id_and_editor() {
+        let parsed = Cli::try_parse_from([
+            "dayone",
+            "entry",
+            "edit",
+            "--entry-id",
+            "entry-1",
+            "--editor",
+            "hx",
+        ]);
+        assert!(
+            parsed.is_ok(),
+            "entry edit should parse without --journal-id"
+        );
+    }
+
+    #[test]
+    fn entry_edit_requires_entry_id_or_select() {
+        let parsed = Cli::try_parse_from(["dayone", "entry", "edit", "--editor", "hx"]);
+        assert!(
+            parsed.is_err(),
+            "entry edit should require --entry-id or --select"
+        );
+    }
+
+    #[test]
+    fn entry_edit_select_parses_with_journal_id_and_editor() {
+        let parsed = Cli::try_parse_from([
+            "dayone",
+            "entry",
+            "edit",
+            "--select",
+            "--journal-id",
+            "journal-1",
+            "--limit",
+            "10",
+            "--editor",
+            "hx",
+        ]);
+        assert!(parsed.is_ok(), "entry edit --select should parse");
+    }
+
+    #[test]
+    fn entry_edit_select_requires_journal_id_and_conflicts_with_entry_id() {
+        let missing_journal = Cli::try_parse_from(["dayone", "entry", "edit", "--select"]);
+        assert!(
+            missing_journal.is_err(),
+            "entry edit --select should require --journal-id"
+        );
+
+        let with_entry_id = Cli::try_parse_from([
+            "dayone",
+            "entry",
+            "edit",
+            "--select",
+            "--journal-id",
+            "journal-1",
+            "--entry-id",
+            "entry-1",
+        ]);
+        assert!(
+            with_entry_id.is_err(),
+            "entry edit --select should conflict with --entry-id"
+        );
+    }
+
+    #[test]
+    fn entry_edit_still_accepts_explicit_journal_id() {
+        let parsed = Cli::try_parse_from([
+            "dayone",
+            "entry",
+            "edit",
+            "--journal-id",
+            "journal-1",
+            "--entry-id",
+            "entry-1",
+            "--editor",
+            "hx",
+        ]);
+        assert!(parsed.is_ok(), "entry edit should parse with --journal-id");
     }
 
     #[test]

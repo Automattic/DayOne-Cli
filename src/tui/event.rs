@@ -68,6 +68,9 @@ pub enum Action {
     NoOp,
     /// Create a new entry in the current journal and start editing it.
     NewEntry,
+    /// Edit the selected entry, or the built-in editor's buffer, in the
+    /// user's external editor.
+    OpenExternalEditor,
     // --- Edit mode ---
     /// Start editing the currently selected entry (Enter on the content pane).
     EnterEdit,
@@ -164,6 +167,7 @@ fn translate_key(focus: Focus, key: KeyEvent) -> Action {
             KeyCode::Char('y') => return Action::CopyToClipboard,
             KeyCode::Char('n') => return Action::NewEntry,
             KeyCode::Char('d') => return Action::Delete,
+            KeyCode::Char('o') => return Action::OpenExternalEditor,
             _ => {}
         }
     }
@@ -200,6 +204,7 @@ fn translate_edit_key(key: KeyEvent) -> Action {
         return match key.code {
             KeyCode::Char('c') => Action::Quit,
             KeyCode::Char('s') => Action::EditSave,
+            KeyCode::Char('o') => Action::OpenExternalEditor,
             KeyCode::Char('y') => Action::EditCopySelection,
             KeyCode::Char('a') => Action::EditMove(EditMove::Home, false),
             KeyCode::Char('e') => Action::EditMove(EditMove::End, false),
@@ -678,6 +683,35 @@ mod tests {
                 key(KeyCode::Char('a'))
             ),
             Action::NoOp
+        );
+    }
+
+    #[test]
+    fn ctrl_o_is_ignored_while_a_prompt_is_up() {
+        for prompt in [Prompt::UnsavedChanges, Prompt::DeleteEntry] {
+            assert_eq!(
+                translate(Focus::Right, rects(), true, prompt, ctrl('o')),
+                Action::NoOp
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_o_opens_external_editor_when_browsing_and_editing() {
+        for focus in [Focus::Sidebar, Focus::Middle, Focus::Right] {
+            assert_eq!(
+                translate(focus, rects(), false, Prompt::None, ctrl('o')),
+                Action::OpenExternalEditor
+            );
+        }
+        assert_eq!(
+            translate(Focus::Right, rects(), true, Prompt::None, ctrl('o')),
+            Action::OpenExternalEditor
+        );
+        // Ctrl+E keeps its end-of-line meaning in the built-in editor.
+        assert_eq!(
+            translate(Focus::Right, rects(), true, Prompt::None, ctrl('e')),
+            Action::EditMove(EditMove::End, false)
         );
     }
 }

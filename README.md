@@ -289,6 +289,35 @@ Write from stdin:
 printf '%s' 'My new entry from stdin' | dayone entry write --journal-id <journal-id> --body-stdin
 ```
 
+Compose a new entry in an external editor:
+
+```bash
+dayone entry new --journal-id <journal-id> --editor hx
+```
+
+Save the text and exit the editor to queue the new entry locally. Run `dayone sync` to send the entry to Day One. If the text is empty, the CLI does not create an entry.
+
+Edit an existing entry in your terminal editor:
+
+```bash
+dayone entry edit --entry-id <entry-id> --editor hx
+```
+
+To select an entry from a numbered list:
+
+```bash
+dayone entry edit --journal-id <journal-id> --select
+```
+
+To set a default for both commands, add an editor preference to `config.toml`:
+
+```toml
+[preferences]
+editor = "hx"
+```
+
+The entry commands use `--editor` if you specify it. Otherwise, both commands and Ctrl+O check `[preferences].editor` in `config.toml`, then `$VISUAL`, then `$EDITOR`. If none is set, the CLI looks for Notepad on Windows or tries `vi`, `vim`, then `nano` on other platforms.
+
 Soft-delete an entry (requires both journal and entry ids):
 
 ```bash
@@ -422,7 +451,7 @@ Upgrading the CLI does not remove profile data. `DAYONE_CONFIG_DIR` changes wher
 
 ## Configuration
 
-Default config path uses your OS config directory (for example, `~/.config/dayone-cli` on many systems).
+Default config path uses your OS config directory (for example, `~/.config/dayone-cli` on many systems). The CLI stores settings in `config.toml`; for example, `[preferences].editor = "hx"` sets the default editor for `dayone entry edit`.
 
 Override config directory:
 

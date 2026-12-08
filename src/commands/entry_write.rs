@@ -18,7 +18,7 @@ use crate::entry::tags::updated_tags;
 use crate::store::sqlite::Store;
 use crate::util::now_rfc3339_utc;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct EntryWriteArgs {
     pub journal_id: String,
     pub body: Option<String>,

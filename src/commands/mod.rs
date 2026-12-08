@@ -8,6 +8,8 @@ pub mod daily_chat_add;
 pub mod doctor;
 pub mod embeddings;
 pub mod entry_delete;
+pub mod entry_edit;
+pub mod entry_new;
 pub mod entry_read;
 pub mod entry_tag;
 pub mod entry_write;
