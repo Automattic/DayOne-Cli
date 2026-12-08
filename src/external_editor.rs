@@ -1,6 +1,6 @@
 //! Launch an external editor with a private file for the entry body.
 
-use std::ffi::OsString;
+use std::env;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,22 +8,51 @@ use std::process::Command;
 use anyhow::{Context, Result, anyhow};
 use tempfile::TempDir;
 
-/// The editor command to run: `$VISUAL`, then `$EDITOR`, then a default.
-pub fn editor_command() -> String {
-    pick_editor(std::env::var_os("VISUAL"), std::env::var_os("EDITOR"))
-}
-
-fn pick_editor(visual: Option<OsString>, editor: Option<OsString>) -> String {
-    [visual, editor]
+pub fn resolve_editor(explicit: Option<&str>, configured: Option<&str>) -> Result<String> {
+    let visual = env::var("VISUAL").ok();
+    let editor = env::var("EDITOR").ok();
+    if let Some(command) = [explicit, configured, visual.as_deref(), editor.as_deref()]
         .into_iter()
         .flatten()
-        .map(|v| v.to_string_lossy().trim().to_string())
-        .find(|v| !v.is_empty())
-        .unwrap_or_else(|| default_editor().to_string())
+        .map(str::trim)
+        .find(|command| !command.is_empty())
+    {
+        return Ok(command.to_owned());
+    }
+
+    let candidates: &[&str] = if cfg!(windows) {
+        &["notepad"]
+    } else {
+        &["vi", "vim", "nano"]
+    };
+    candidates
+        .iter()
+        .find(|&&candidate| command_exists(candidate))
+        .map(|&candidate| candidate.to_owned())
+        .ok_or_else(|| {
+            anyhow!(
+                "no editor found; set VISUAL or EDITOR, or set [preferences].editor in config.toml"
+            )
+        })
 }
 
-fn default_editor() -> &'static str {
-    if cfg!(windows) { "notepad" } else { "vi" }
+fn command_exists(command: &str) -> bool {
+    let Some(paths) = env::var_os("PATH") else {
+        return false;
+    };
+    env::split_paths(&paths).any(|dir| {
+        if dir.join(command).is_file() {
+            return true;
+        }
+        if cfg!(windows) {
+            let path_ext = env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_owned());
+            return path_ext
+                .split(';')
+                .filter(|ext| !ext.trim().is_empty())
+                .any(|ext| dir.join(format!("{command}{ext}")).is_file());
+        }
+        false
+    })
 }
 
 /// The entry's text on disk while the editor has it: `entry.md` inside a
@@ -279,11 +308,9 @@ mod tests {
     }
 
     #[test]
-    fn visual_wins_over_editor_and_blanks_are_skipped() {
-        let os = |s: &str| Some(OsString::from(s));
-        assert_eq!(pick_editor(os("nvim"), os("nano")), "nvim");
-        assert_eq!(pick_editor(os("  "), os("nano")), "nano");
-        assert_eq!(pick_editor(None, None), default_editor());
+    fn editor_override_precedes_configuration() {
+        assert_eq!(resolve_editor(Some(" hx "), Some("vi")).unwrap(), "hx");
+        assert_eq!(resolve_editor(Some("  "), Some(" nvim ")).unwrap(), "nvim");
     }
 
     #[test]

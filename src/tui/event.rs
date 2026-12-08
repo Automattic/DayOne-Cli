@@ -69,7 +69,7 @@ pub enum Action {
     /// Create a new entry in the current journal and start editing it.
     NewEntry,
     /// Edit the selected entry, or the built-in editor's buffer, in the
-    /// user's external editor (`$VISUAL` / `$EDITOR`).
+    /// user's external editor.
     OpenExternalEditor,
     // --- Edit mode ---
     /// Start editing the currently selected entry (Enter on the content pane).

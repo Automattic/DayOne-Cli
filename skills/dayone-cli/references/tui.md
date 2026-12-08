@@ -58,7 +58,9 @@ Plain `q` is a NoOp (not a quit key) so the letter can be typed freely. `Cmd`-ba
 
 ## External editor
 
-`Ctrl+O` opens the entry in `$VISUAL`, else `$EDITOR`, else `vi` (`notepad` on Windows). It works on the selected journal entry from any pane, and from the built-in editor, where it hands over the current buffer, saved or not (a new entry included). Daily chat isn't editable. The editor may carry arguments, such as `code --wait`.
+`Ctrl+O` checks `[preferences].editor` in `config.toml`, then `$VISUAL`, then `$EDITOR`. If none is set, the CLI looks for Notepad on Windows or tries `vi`, `vim`, then `nano` on other platforms. You can use an editor command with arguments, such as `code --wait`.
+
+`Ctrl+O` works on the selected journal entry from any pane. From the built-in editor, it passes the current text to the external editor, even for a new or unsaved entry. It does not edit Daily Chat.
 
 The TUI writes the text to `entry.md` in a new temp directory that only you can open (so the editor's swap and backup files stay private too), suspends itself while the editor runs, and then:
 

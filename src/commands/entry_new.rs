@@ -2,7 +2,6 @@ use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 use std::fs;
 
-use crate::commands::entry_edit;
 use crate::commands::entry_write::{self, EntryWriteArgs};
 use crate::external_editor;
 use crate::store::sqlite::Store;
@@ -46,7 +45,7 @@ pub async fn execute(store: &Store, base_url: &str, args: EntryNewArgs) -> Resul
         })?;
 
     let editor =
-        entry_edit::resolve_editor(args.editor.as_deref(), args.configured_editor.as_deref())?;
+        external_editor::resolve_editor(args.editor.as_deref(), args.configured_editor.as_deref())?;
     let file = external_editor::write_temp("")?;
     external_editor::run_editor(&editor, file.path())?;
     let edited_body =

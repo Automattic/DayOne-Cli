@@ -1,7 +1,5 @@
-use std::env;
 use std::fs;
 use std::io::{BufRead, Write};
-use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
@@ -90,7 +88,8 @@ pub async fn execute(
         .unwrap_or_default()
         .to_owned();
 
-    let editor = resolve_editor(args.editor.as_deref(), args.configured_editor.as_deref())?;
+    let editor =
+        external_editor::resolve_editor(args.editor.as_deref(), args.configured_editor.as_deref())?;
     let file = external_editor::write_temp(&original_body)?;
     external_editor::run_editor(&editor, file.path())?;
     let edited_body =
@@ -134,66 +133,6 @@ pub async fn execute(
         queued: write_output.queued,
         outbox_id: Some(write_output.outbox_id),
         synced: write_output.synced,
-    })
-}
-
-pub(crate) fn resolve_editor(explicit: Option<&str>, configured: Option<&str>) -> Result<String> {
-    if let Some(editor) = explicit.map(str::trim).filter(|editor| !editor.is_empty()) {
-        return Ok(editor.to_owned());
-    }
-
-    if let Some(editor) = configured
-        .map(str::trim)
-        .filter(|editor| !editor.is_empty())
-    {
-        return Ok(editor.to_owned());
-    }
-
-    for var in ["VISUAL", "EDITOR"] {
-        if let Ok(editor) = env::var(var) {
-            let trimmed = editor.trim();
-            if !trimmed.is_empty() {
-                return Ok(trimmed.to_owned());
-            }
-        }
-    }
-
-    let candidates: &[&str] = if cfg!(windows) {
-        &["notepad"]
-    } else {
-        &["vi", "vim", "nano"]
-    };
-
-    for &candidate in candidates {
-        if command_exists(candidate) {
-            return Ok(candidate.to_owned());
-        }
-    }
-
-    bail!(
-        "no editor found; set VISUAL or EDITOR, configure editor in config.toml, or pass --editor"
-    )
-}
-
-fn command_exists(command: &str) -> bool {
-    let Some(paths) = env::var_os("PATH") else {
-        return false;
-    };
-
-    env::split_paths(&paths).any(|dir| {
-        if dir.join(command).is_file() {
-            return true;
-        }
-
-        if cfg!(windows) && Path::new(command).extension().is_none() {
-            let path_ext = env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_owned());
-            return path_ext
-                .split(';')
-                .filter(|ext| !ext.trim().is_empty())
-                .any(|ext| dir.join(format!("{command}{ext}")).is_file());
-        }
-
-        false
     })
 }
 
@@ -323,6 +262,7 @@ fn truncate_for_selection(value: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::env;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
     use tempfile::TempDir;
@@ -390,18 +330,6 @@ mod tests {
         permissions.set_mode(0o755);
         fs::set_permissions(&path, permissions).expect("chmod");
         path
-    }
-
-    #[test]
-    fn resolve_editor_prefers_explicit_then_configured() {
-        assert_eq!(
-            resolve_editor(Some(" hx "), Some("vi")).expect("editor should resolve"),
-            "hx"
-        );
-        assert_eq!(
-            resolve_editor(None, Some(" hx ")).expect("editor should resolve"),
-            "hx"
-        );
     }
 
     #[test]

@@ -108,7 +108,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, editing: bool, status: Option<
         return;
     }
     let hint = if editing {
-        " EDIT · arrows move · Shift+arrows select · Ctrl+Y copy · Ctrl+O $EDITOR · Ctrl+S save · Esc exit "
+        " EDIT · arrows move · Shift+arrows select · Ctrl+Y copy · Ctrl+O editor · Ctrl+S save · Esc exit "
     } else {
         " ↑↓/jk move · Enter edit · → preview · Ctrl+N new · Ctrl+O editor · Ctrl+D delete · Esc back · Tab panes · Ctrl+Y copy · Ctrl+C quit "
     };

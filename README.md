@@ -316,7 +316,7 @@ To set a default for both commands, add an editor preference to `config.toml`:
 editor = "hx"
 ```
 
-Both commands check `--editor`, the config preference, `$VISUAL`, then `$EDITOR`. If none is set, they look for Notepad on Windows or try `vi`, `vim`, then `nano` on other platforms. In `dayone tui`, Ctrl+O uses `$VISUAL`, `$EDITOR`, then `vi` (Notepad on Windows).
+The entry commands use `--editor` if you specify it. Otherwise, both commands and Ctrl+O check `[preferences].editor` in `config.toml`, then `$VISUAL`, then `$EDITOR`. If none is set, the CLI looks for Notepad on Windows or tries `vi`, `vim`, then `nano` on other platforms.
 
 Soft-delete an entry (requires both journal and entry ids):
 

@@ -1196,7 +1196,12 @@ async fn dispatch_command(
         TopLevelCommand::SyncSchedule(cmd) => {
             dispatch_sync_schedule(cmd, config_dir, profile_name, base_url)?
         }
-        TopLevelCommand::Tui => tui::run(store, profile_name, base_url)?,
+        TopLevelCommand::Tui => tui::run(
+            store,
+            profile_name,
+            base_url,
+            config.preferences.editor.as_deref(),
+        )?,
         TopLevelCommand::Doctor(_) => unreachable!("handled before config initialization"),
         TopLevelCommand::Updates(_) => unreachable!("handled before account initialization"),
     }

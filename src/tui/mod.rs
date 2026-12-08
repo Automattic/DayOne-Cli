@@ -87,7 +87,15 @@ fn run_external_edit(
     app: &mut App,
     store: &Store,
     request: ExternalEditRequest,
+    configured_editor: Option<&str>,
 ) -> Result<()> {
+    let editor = match external::resolve_editor(None, configured_editor) {
+        Ok(editor) => editor,
+        Err(e) => {
+            app.status = Some(e.to_string());
+            return Ok(());
+        }
+    };
     let file = match external::write_temp(&request.text) {
         Ok(file) => file,
         Err(e) => {
@@ -95,7 +103,6 @@ fn run_external_edit(
             return Ok(());
         }
     };
-    let editor = external::editor_command();
     leave_tui_terminal();
     let outcome = match external::run_editor(&editor, file.path()) {
         Err(e) => ExternalEditOutcome::Failed(format!("{e:#}")),
@@ -121,7 +128,12 @@ fn run_external_edit(
     Ok(())
 }
 
-pub fn run(store: &Store, profile_name: &str, base_url: &str) -> Result<()> {
+pub fn run(
+    store: &Store,
+    profile_name: &str,
+    base_url: &str,
+    configured_editor: Option<&str>,
+) -> Result<()> {
     let _guard = TerminalGuard::enter()?;
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -177,7 +189,7 @@ pub fn run(store: &Store, profile_name: &str, base_url: &str) -> Result<()> {
             );
             app.apply(action, store);
             if let Some(request) = app.take_external_edit() {
-                run_external_edit(&mut terminal, &mut app, store, request)?;
+                run_external_edit(&mut terminal, &mut app, store, request, configured_editor)?;
                 // Time spent in the editor doesn't count toward the result
                 // message's display time, even if it repeats the last one.
                 last_status = None;
