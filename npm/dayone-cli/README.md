@@ -46,6 +46,8 @@ dayone entry write --journal-id <journal-id> --entry-id <entry-id> --body "Updat
 dayone sync
 ```
 
+Use `dayone entry new --journal-id <journal-id> --editor hx` to compose an entry in an external editor. Use `dayone entry edit --entry-id <entry-id> --editor hx` to edit an existing entry.
+
 Enable optional per-user background sync:
 
 ```bash

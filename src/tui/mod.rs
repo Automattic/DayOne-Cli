@@ -12,7 +12,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use crossterm::cursor::SetCursorStyle;
+use crossterm::cursor::{SetCursorStyle, Show};
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
     KeyEventKind, poll, read,
@@ -24,59 +24,120 @@ use crossterm::terminal::{
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
+use crate::external_editor as external;
 use crate::store::sqlite::Store;
-use crate::tui::app::App;
+use crate::tui::app::{App, ExternalEditOutcome, ExternalEditRequest, kept_notice};
 use crate::tui::event::translate;
 use crate::tui::markdown::make_skin;
 use crate::tui::watch::DbWatcher;
+
+/// Put the terminal into the TUI's mode: raw input, alternate screen, mouse
+/// capture, bracketed paste.
+fn enter_tui_terminal() -> Result<()> {
+    enable_raw_mode().context("failed to enable raw mode")?;
+    execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste,
+        // A bar cursor sits at the insertion point (left edge of the cell)
+        // rather than covering the cell to its right, so edit-mode typing and
+        // backspace land where the cursor visually is. The cursor is only
+        // shown in edit mode, so a bar everywhere is harmless.
+        SetCursorStyle::SteadyBar,
+    )
+    .context("failed to enter alternate screen")?;
+    Ok(())
+}
+
+/// Undo `enter_tui_terminal`, best effort: used on exit, on panic, and while
+/// an external editor has the terminal.
+fn leave_tui_terminal() {
+    let _ = execute!(
+        io::stdout(),
+        SetCursorStyle::DefaultUserShape,
+        // Browse mode hides the cursor; whatever runs next needs it back.
+        Show,
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        LeaveAlternateScreen
+    );
+    let _ = disable_raw_mode();
+}
 
 struct TerminalGuard;
 
 impl TerminalGuard {
     fn enter() -> Result<Self> {
-        enable_raw_mode().context("failed to enable raw mode")?;
-        let mut out = io::stdout();
-        execute!(
-            out,
-            EnterAlternateScreen,
-            EnableMouseCapture,
-            EnableBracketedPaste,
-            // A bar cursor sits at the insertion point (left edge of the cell)
-            // rather than covering the cell to its right, so edit-mode typing and
-            // backspace land where the cursor visually is. The cursor is only
-            // shown in edit mode, so a bar everywhere is harmless.
-            SetCursorStyle::SteadyBar,
-        )
-        .context("failed to enter alternate screen")?;
+        enter_tui_terminal()?;
         Ok(Self)
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        let _ = execute!(
-            io::stdout(),
-            SetCursorStyle::DefaultUserShape,
-            DisableBracketedPaste,
-            DisableMouseCapture,
-            LeaveAlternateScreen
-        );
-        let _ = disable_raw_mode();
+        leave_tui_terminal();
     }
 }
 
-pub fn run(store: &Store, profile_name: &str, base_url: &str) -> Result<()> {
+/// Run the user's editor on a temp copy of the entry: hand it the terminal,
+/// take the terminal back with a full redraw, then let `App` apply the result.
+fn run_external_edit(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    app: &mut App,
+    store: &Store,
+    request: ExternalEditRequest,
+    configured_editor: Option<&str>,
+) -> Result<()> {
+    let editor = match external::resolve_editor(None, configured_editor) {
+        Ok(editor) => editor,
+        Err(e) => {
+            app.status = Some(e.to_string());
+            return Ok(());
+        }
+    };
+    let file = match external::write_temp(&request.text) {
+        Ok(file) => file,
+        Err(e) => {
+            app.status = Some(format!("external edit failed: {e:#}"));
+            return Ok(());
+        }
+    };
+    leave_tui_terminal();
+    let outcome = match external::run_editor(&editor, file.path()) {
+        Err(e) => ExternalEditOutcome::Failed(format!("{e:#}")),
+        Ok(()) => match std::fs::read_to_string(file.path()) {
+            Ok(text) => ExternalEditOutcome::Edited(text),
+            Err(e) => {
+                ExternalEditOutcome::Unreadable(format!("could not read the edited file: {e}"))
+            }
+        },
+    };
+    // The editor drew over the screen, so ratatui's idea of it is stale.
+    if let Err(e) = enter_tui_terminal().and_then(|()| Ok(terminal.clear()?)) {
+        // No TUI to report in: keep the text and name the file on stderr,
+        // not in the error, which can reach crash reporting.
+        let kept = file.keep();
+        leave_tui_terminal();
+        eprintln!("dayone: {}", kept_notice(&kept, "the TUI could not resume"));
+        return Err(e.context("the TUI could not resume after the external editor"));
+    }
+    if app.finish_external_edit(store, request, outcome, file.path()) {
+        file.keep();
+    }
+    Ok(())
+}
+
+pub fn run(
+    store: &Store,
+    profile_name: &str,
+    base_url: &str,
+    configured_editor: Option<&str>,
+) -> Result<()> {
     let _guard = TerminalGuard::enter()?;
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(
-            io::stdout(),
-            SetCursorStyle::DefaultUserShape,
-            DisableBracketedPaste,
-            DisableMouseCapture,
-            LeaveAlternateScreen
-        );
-        let _ = disable_raw_mode();
+        leave_tui_terminal();
         default_hook(info);
     }));
 
@@ -113,6 +174,12 @@ pub fn run(store: &Store, profile_name: &str, base_url: &str) -> Result<()> {
             {
                 continue;
             }
+            // A key press dismisses a notice and does nothing else, so a stray
+            // key can't act before the notice has been read.
+            if matches!(ev, Event::Key(_)) && app.dismiss_notice() {
+                terminal.draw(|frame| ui::draw(frame, &mut app, &skin))?;
+                continue;
+            }
             let action = translate(
                 app.focus,
                 app.pane_rects,
@@ -121,6 +188,12 @@ pub fn run(store: &Store, profile_name: &str, base_url: &str) -> Result<()> {
                 ev,
             );
             app.apply(action, store);
+            if let Some(request) = app.take_external_edit() {
+                run_external_edit(&mut terminal, &mut app, store, request, configured_editor)?;
+                // Time spent in the editor doesn't count toward the result
+                // message's display time, even if it repeats the last one.
+                last_status = None;
+            }
             should_draw = true;
         }
 

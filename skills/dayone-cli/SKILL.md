@@ -44,6 +44,7 @@ for p in $(which -a dayone); do echo "$p -> $(realpath "$p")"; done
 | `memory process` | (terminal command) Reconcile a conversation into context items | [references/memory.md](references/memory.md) |
 | `list` | `journals`, `entries`, `daily-chat`, `daily-chat-messages`, `context-items` | [references/list.md](references/list.md) |
 | `search` | `entries` (with web-parity filters), `context-items` | [references/search.md](references/search.md) |
+| `embeddings` | `recalculate-entries --only-outdated` repairs missing or stale search embeddings | [Search index repair](references/search.md#repair-the-search-index) |
 | `tui` | (terminal command) Read-only terminal browser for journals, entries, daily chats | [references/tui.md](references/tui.md) |
 | `user-settings get` | (terminal command) Fetch account settings as JSON | [references/user-settings.md](references/user-settings.md) |
 

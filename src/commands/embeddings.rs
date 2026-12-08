@@ -13,6 +13,7 @@ const RECALCULATE_ENTRY_EMBEDDING_BATCH_SIZE: usize = 32;
 pub struct RecalculateEntriesArgs {
     pub journal_id: Option<String>,
     pub entry_id: Option<String>,
+    pub only_outdated: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -34,20 +35,26 @@ pub fn recalculate_entries(
             "embeddings are disabled in this build (compiled without the 'embeddings' feature)"
         );
     }
-    let _ = store.delete_stale_or_deleted_entry_embeddings()?;
-    let rows =
-        store.list_entries_with_embeddings(args.journal_id.as_deref(), args.entry_id.as_deref())?;
+    if !args.only_outdated {
+        store.delete_stale_or_deleted_entry_embeddings()?;
+    }
+    let rows = store.list_entries_with_embedding_source_hashes(
+        args.journal_id.as_deref(),
+        args.entry_id.as_deref(),
+    )?;
     let mut scanned = 0usize;
     let mut recalculated = 0usize;
     let mut skipped = 0usize;
     let mut batch = Vec::with_capacity(RECALCULATE_ENTRY_EMBEDDING_BATCH_SIZE);
 
-    for (row_json, _) in rows {
+    for (row_json, stored_hash) in rows {
         scanned += 1;
         let value: Value =
             serde_json::from_str(&row_json).context("failed to decode stored entry JSON row")?;
         if is_deleted_entry(&value) {
-            if let Some(entry_id) = entry_id_from_value(&value) {
+            if !args.only_outdated
+                && let Some(entry_id) = entry_id_from_value(&value)
+            {
                 // Keep embeddings table aligned with searchable (non-deleted) entries.
                 store.delete_entry_embedding(&entry_id)?;
             }
@@ -66,10 +73,16 @@ pub fn recalculate_entries(
         let searchable_text = entry_searchable_text(&value);
         let Some(source_hash) = source_hash_for_searchable_text(&searchable_text) else {
             // Drop stale embeddings when entry has no usable text payload.
-            store.delete_entry_embedding(&entry_id)?;
+            if !args.only_outdated {
+                store.delete_entry_embedding(&entry_id)?;
+            }
             skipped += 1;
             continue;
         };
+        if args.only_outdated && stored_hash.as_deref() == Some(source_hash.as_str()) {
+            skipped += 1;
+            continue;
+        }
 
         batch.push(PendingEntryEmbedding {
             entry_id,
@@ -223,6 +236,7 @@ mod tests {
             RecalculateEntriesArgs {
                 journal_id: None,
                 entry_id: None,
+                only_outdated: false,
             },
         )
         .expect("recalc should succeed");
@@ -230,6 +244,64 @@ mod tests {
         assert!(output.ok);
         assert_eq!(output.scanned, 2);
         assert_eq!(output.recalculated, 2);
+    }
+
+    #[test]
+    fn recalculate_only_outdated_repairs_missing_and_stale_without_replacing_current() {
+        use sha2::{Digest, Sha256};
+
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open_at(&temp.path().join("dayone.db")).unwrap();
+        for (id, journal, body) in [
+            ("current", "journal-1", "original"),
+            ("stale", "journal-1", "edited text"),
+            ("missing", "journal-1", "new text"),
+            ("blank", "journal-1", ""),
+            ("outside", "journal-2", "other text"),
+        ] {
+            let row = serde_json::json!({"id": id, "journal_id": journal, "body": body});
+            store
+                .upsert_entry_json_row(id, journal, None, None, &row.to_string())
+                .unwrap();
+        }
+        let current_hash = crate::util::bytes_to_hex_lower(&Sha256::digest("original"));
+        store
+            .upsert_entry_embedding("current", "journal-1", &current_hash, &[0.25])
+            .unwrap();
+        store
+            .upsert_entry_embedding("stale", "journal-1", "old-hash", &[0.5])
+            .unwrap();
+        let args = RecalculateEntriesArgs {
+            journal_id: Some("journal-1".to_owned()),
+            entry_id: None,
+            only_outdated: true,
+        };
+
+        let output = recalculate_entries(&store, args.clone()).unwrap();
+        assert_eq!(
+            (output.scanned, output.recalculated, output.skipped),
+            (4, 2, 2)
+        );
+        let current = store
+            .list_entries_with_embeddings(None, Some("current"))
+            .unwrap();
+        assert_eq!(current[0].1.as_deref(), Some(&[0.25][..]));
+        for (id, body) in [("stale", "edited text"), ("missing", "new text")] {
+            assert_eq!(
+                store.get_entry_embedding_source_hash(id).unwrap(),
+                Some(crate::util::bytes_to_hex_lower(&Sha256::digest(body)))
+            );
+        }
+        assert_eq!(
+            store.get_entry_embedding_source_hash("outside").unwrap(),
+            None
+        );
+
+        let output = recalculate_entries(&store, args).unwrap();
+        assert_eq!(
+            (output.scanned, output.recalculated, output.skipped),
+            (4, 0, 4)
+        );
     }
 
     #[test]
@@ -262,6 +334,7 @@ mod tests {
                     RecalculateEntriesArgs {
                         journal_id: None,
                         entry_id: None,
+                        only_outdated: false,
                     },
                 )
                 .expect("recalc should succeed")
@@ -301,6 +374,7 @@ mod tests {
             RecalculateEntriesArgs {
                 journal_id: None,
                 entry_id: Some("entry-b".to_owned()),
+                only_outdated: false,
             },
         )
         .expect("recalc should succeed");
@@ -331,6 +405,7 @@ mod tests {
             RecalculateEntriesArgs {
                 journal_id: None,
                 entry_id: None,
+                only_outdated: false,
             },
         )
         .expect("recalc should succeed");
@@ -374,6 +449,7 @@ mod tests {
             RecalculateEntriesArgs {
                 journal_id: None,
                 entry_id: None,
+                only_outdated: false,
             },
         )
         .expect("recalc should succeed");

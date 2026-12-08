@@ -289,6 +289,35 @@ Write from stdin:
 printf '%s' 'My new entry from stdin' | dayone entry write --journal-id <journal-id> --body-stdin
 ```
 
+Compose a new entry in an external editor:
+
+```bash
+dayone entry new --journal-id <journal-id> --editor hx
+```
+
+Save the text and exit the editor to queue the new entry locally. Run `dayone sync` to send the entry to Day One. If the text is empty, the CLI does not create an entry.
+
+Edit an existing entry in your terminal editor:
+
+```bash
+dayone entry edit --entry-id <entry-id> --editor hx
+```
+
+To select an entry from a numbered list:
+
+```bash
+dayone entry edit --journal-id <journal-id> --select
+```
+
+To set a default for both commands, add an editor preference to `config.toml`:
+
+```toml
+[preferences]
+editor = "hx"
+```
+
+The entry commands use `--editor` if you specify it. Otherwise, both commands and Ctrl+O check `[preferences].editor` in `config.toml`, then `$VISUAL`, then `$EDITOR`. If none is set, the CLI looks for Notepad on Windows or tries `vi`, `vim`, then `nano` on other platforms.
+
 Soft-delete an entry (requires both journal and entry ids):
 
 ```bash
@@ -422,7 +451,7 @@ Upgrading the CLI does not remove profile data. `DAYONE_CONFIG_DIR` changes wher
 
 ## Configuration
 
-Default config path uses your OS config directory (for example, `~/.config/dayone-cli` on many systems).
+Default config path uses your OS config directory (for example, `~/.config/dayone-cli` on many systems). The CLI stores settings in `config.toml`; for example, `[preferences].editor = "hx"` sets the default editor for `dayone entry edit`.
 
 Override config directory:
 
@@ -532,7 +561,15 @@ dayone doctor > dayone-doctor.json
 
 The top-level `status` and `check_counts` support quick triage. Checks report `pass`, `finding`, `fail`, or `not_run`: findings need user context, while failures identify concrete breakage. Individual findings use stable codes plus impact and suggested action; configuration details distinguish an actual config file from built-in fallback defaults.
 
-The `embedding_index` check counts missing, stale, and current source hashes for live entries with searchable text. It suggests `dayone embeddings recalculate-entries` when the index is incomplete. It does not download or initialize a model, validate vector contents, or verify model runtime health. Its results contain aggregate counts only. Doctor retains its report-only exit behavior: inspect the JSON status and findings, not the exit code, for local problems.
+The `embedding_index` check counts missing, stale, and current source hashes for live entries with searchable text. It reports counts only and does not load the model or validate stored vectors. Check the JSON status and findings for local problems.
+
+If `doctor` reports missing or stale embeddings, repair them without a sync:
+
+```bash
+dayone embeddings recalculate-entries --only-outdated
+```
+
+This command skips entries whose stored hash matches their current searchable text. Add `--journal-id` or `--entry-id` to limit the repair. The JSON field `recalculated` counts the embeddings that the command replaced or added. Omit `--only-outdated` to rebuild all eligible embeddings in the selected scope.
 
 Raw journal and entry IDs are excluded by default. For deliberate local investigation, `dayone doctor --include-private-identifiers` includes them and marks the report private; journal names and entry content remain excluded.
 

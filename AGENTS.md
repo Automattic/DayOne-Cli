@@ -47,6 +47,10 @@ When implementing features, start here:
   3. active SQLite profile
   4. build default (staging, or production with `production-default` feature)
 
+## Rust Dependency Security Fixes
+
+- For a security fix in a direct Rust dependency, set the minimum in `Cargo.toml` to a patched version. Use a compatible version requirement, not an exact pin. Update `Cargo.lock` to resolve a patched version, then run `cargo audit`.
+
 ## Validation Checklist for New Changes
 
 After implementing a change, verify:

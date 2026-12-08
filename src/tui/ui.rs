@@ -47,10 +47,18 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, skin: &MadSkin) {
     draw_sidebar(frame, sidebar_area, app);
     draw_middle(frame, middle_area, app);
     draw_right(frame, right_area, app, skin);
-    // A live confirm prompt outranks transient status (and survives the
-    // status auto-clear timer) so the modal choice is always visible.
+    // A live confirm prompt outranks a notice, which outranks transient
+    // status; neither prompt nor notice is subject to the status auto-clear
+    // timer, so a modal choice or a kept-file path stays visible.
     let prompt = app.confirm_prompt();
-    let footer_msg = prompt.as_deref().or(app.status.as_deref());
+    let notice = app
+        .notice
+        .as_ref()
+        .map(|notice| format!("{notice} · any key to dismiss"));
+    let footer_msg = prompt
+        .as_deref()
+        .or(notice.as_deref())
+        .or(app.status.as_deref());
     draw_footer(frame, vchunks[2], app.is_editing(), footer_msg);
 }
 
@@ -100,9 +108,9 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, editing: bool, status: Option<
         return;
     }
     let hint = if editing {
-        " EDIT · arrows move · Shift+arrows select · Ctrl+Y copy · Ctrl+S save · Esc exit "
+        " EDIT · arrows move · Shift+arrows select · Ctrl+Y copy · Ctrl+O editor · Ctrl+S save · Esc exit "
     } else {
-        " ↑↓/jk move · Enter edit · → preview · Ctrl+N new · Ctrl+D delete · Esc back · Tab switch · Ctrl+Y copy · Ctrl+C quit "
+        " ↑↓/jk move · Enter edit · → preview · Ctrl+N new · Ctrl+O editor · Ctrl+D delete · Esc back · Tab panes · Ctrl+Y copy · Ctrl+C quit "
     };
     let p = Paragraph::new(hint).style(Style::default().fg(Color::DarkGray));
     frame.render_widget(p, area);
