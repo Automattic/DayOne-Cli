@@ -144,6 +144,32 @@ pub fn parse_dayone_moment_placeholders(body: &str) -> Vec<ParsedMomentPlacehold
         }
         cursor = end;
     }
+
+    if !out.is_empty() {
+        let arena = comrak::Arena::new();
+        let document = comrak::parse_document(&arena, body, &comrak::Options::default());
+        let code_lines: Vec<_> = document
+            .descendants()
+            .filter_map(|node| {
+                let node = node.data.borrow();
+                matches!(node.value, comrak::nodes::NodeValue::CodeBlock(_))
+                    .then_some(node.sourcepos.start.line..=node.sourcepos.end.line)
+            })
+            .collect();
+        if !code_lines.is_empty() {
+            let line_ends: Vec<_> = body
+                .match_indices(['\r', '\n'])
+                .filter(|&(offset, newline)| {
+                    newline != "\r" || body.as_bytes().get(offset + 1) != Some(&b'\n')
+                })
+                .map(|(offset, _)| offset)
+                .collect();
+            out.retain(|placeholder| {
+                let line = 1 + line_ends.partition_point(|end| *end < placeholder.start);
+                !code_lines.iter().any(|range| range.contains(&line))
+            });
+        }
+    }
     out
 }
 
@@ -281,7 +307,22 @@ fn rebuild_preserving_existing_rich_text(
                 if let Some(id) = embedded_object_id(object) {
                     return !represented.contains(id);
                 }
-                let markdown = embedded_object_markdown(object);
+                let mut markdown = embedded_object_markdown(object);
+                // The cached table Markdown can use different delimiters than the converter.
+                if object["type"] == "table"
+                    && let Some(canonical) = crate::convert::markdown_to_rtjson(&markdown)
+                        .document
+                        .contents
+                        .into_iter()
+                        .filter_map(|node| match node {
+                            RtjNode::Embedded(node) => Some(node.embedded_objects),
+                            _ => None,
+                        })
+                        .flatten()
+                        .find(|object| object["type"] == "table")
+                {
+                    markdown = embedded_object_markdown(&canonical);
+                }
                 if !markdown.is_empty()
                     && let Some(count) = represented_without_id.get_mut(&markdown)
                     && *count > 0

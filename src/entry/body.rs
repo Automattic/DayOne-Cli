@@ -1019,6 +1019,46 @@ mod tests {
     }
 
     #[test]
+    fn rich_text_rebuild_replaces_table_with_noncanonical_markdown() {
+        let mut original: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/rtjson/20.json")).unwrap();
+        let table = "| *Food* | Place |\n| --- | --- |\n| Pizza | **NYC** |";
+        original["contents"][1]["embeddedObjects"][0]["markdown"] = json!(table);
+        let content = edit_with_rich_text(
+            &format!("# 20 - Table\n\n{table}"),
+            &original.to_string(),
+            &format!("# 20 - Table\n\n{}", table.replace("Pizza", "Tacos")),
+        );
+        let rich_text = rich_text_of(&content);
+        let raw = rich_text.to_string();
+        assert_eq!(raw.matches("\"type\":\"table\"").count(), 1, "{rich_text}");
+        assert!(raw.contains("Tacos"), "{rich_text}");
+    }
+
+    #[test]
+    fn rich_text_rebuild_keeps_photo_marker_in_code_literal() {
+        let marker = "![](dayone-moment://IMG-1)";
+        let original = json!({"contents": [
+            {"text": "Before\n"},
+            {"attributes":{"line":{"codeBlock":true}},"text":format!("{marker}\n")},
+            {"embeddedObjects":[{"type":"photo","identifier":"IMG-2"}]}
+        ]});
+        let suffix = format!("\n\n```\n{marker}\n```\n\n![](dayone-moment://IMG-2)");
+        let content = edit_with_rich_text(
+            &format!("Before{suffix}"),
+            &original.to_string(),
+            &format!("After{suffix}"),
+        );
+        let rich_text = rich_text_of(&content);
+        assert!(all_text(&rich_text).contains(marker), "{rich_text}");
+        assert_eq!(
+            rich_text.to_string().matches("\"type\":\"photo\"").count(),
+            1
+        );
+        assert!(rich_text.to_string().contains("\"identifier\":\"IMG-2\""));
+    }
+
+    #[test]
     fn rich_text_mid_line_append_keeps_the_joining_space() {
         for (old, old_rtj, new, expected) in [
             ("Hello", "Hello", "Hello world", "Hello world"),
