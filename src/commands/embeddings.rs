@@ -47,46 +47,35 @@ pub fn recalculate_entries(
     let mut skipped = 0usize;
     let mut batch = Vec::with_capacity(RECALCULATE_ENTRY_EMBEDDING_BATCH_SIZE);
 
-    for (row_json, stored_hash) in rows {
+    for row in rows {
         scanned += 1;
-        let value: Value =
-            serde_json::from_str(&row_json).context("failed to decode stored entry JSON row")?;
+        let value: Value = serde_json::from_str(&row.data_json)
+            .context("failed to decode stored entry JSON row")?;
         if is_deleted_entry(&value) {
-            if !args.only_outdated
-                && let Some(entry_id) = entry_id_from_value(&value)
-            {
+            if !args.only_outdated {
                 // Keep embeddings table aligned with searchable (non-deleted) entries.
-                store.delete_entry_embedding(&entry_id)?;
+                store.delete_entry_embedding(&row.entry_id)?;
             }
             skipped += 1;
             continue;
         }
-        let Some(entry_id) = entry_id_from_value(&value) else {
-            skipped += 1;
-            continue;
-        };
-        let Some(journal_id) = journal_id_from_value(&value) else {
-            skipped += 1;
-            continue;
-        };
-
         let searchable_text = entry_searchable_text(&value);
         let Some(source_hash) = source_hash_for_searchable_text(&searchable_text) else {
             // Drop stale embeddings when entry has no usable text payload.
             if !args.only_outdated {
-                store.delete_entry_embedding(&entry_id)?;
+                store.delete_entry_embedding(&row.entry_id)?;
             }
             skipped += 1;
             continue;
         };
-        if args.only_outdated && stored_hash.as_deref() == Some(source_hash.as_str()) {
+        if args.only_outdated && row.stored_hash.as_deref() == Some(source_hash.as_str()) {
             skipped += 1;
             continue;
         }
 
         batch.push(PendingEntryEmbedding {
-            entry_id,
-            journal_id,
+            entry_id: row.entry_id,
+            journal_id: row.journal_id,
             source_hash,
             searchable_text,
         });
@@ -146,52 +135,12 @@ fn flush_embedding_batch(store: &Store, batch: &mut Vec<PendingEntryEmbedding>) 
     Ok(recalculated)
 }
 
-fn entry_id_from_value(value: &Value) -> Option<String> {
-    value
-        .get("id")
-        .and_then(non_empty_scalar_string)
-        .or_else(|| {
-            value
-                .get("revision")
-                .and_then(|revision| revision.get("entryId"))
-                .and_then(non_empty_scalar_string)
-        })
-}
-
-fn journal_id_from_value(value: &Value) -> Option<String> {
-    value
-        .get("journal_id")
-        .and_then(non_empty_scalar_string)
-        .or_else(|| value.get("journalId").and_then(non_empty_scalar_string))
-        .or_else(|| {
-            value
-                .get("revision")
-                .and_then(|revision| revision.get("journalId"))
-                .and_then(non_empty_scalar_string)
-        })
-}
-
 fn is_deleted_entry(value: &Value) -> bool {
     value
         .get("deleted_at")
         .and_then(Value::as_str)
         .map(str::trim)
         .is_some_and(|deleted_at| !deleted_at.is_empty())
-}
-
-fn non_empty_scalar_string(value: &Value) -> Option<String> {
-    let raw = match value {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        Value::Bool(b) => b.to_string(),
-        _ => return None,
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_owned())
-    }
 }
 
 #[cfg(test)]
@@ -259,7 +208,8 @@ mod tests {
             ("blank", "journal-1", ""),
             ("outside", "journal-2", "other text"),
         ] {
-            let row = serde_json::json!({"id": id, "journal_id": journal, "body": body});
+            // The local row identifies the entry even when the payload omits both IDs.
+            let row = serde_json::json!({"body": body});
             store
                 .upsert_entry_json_row(id, journal, None, None, &row.to_string())
                 .unwrap();
