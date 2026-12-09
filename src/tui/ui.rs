@@ -440,10 +440,8 @@ fn draw_right(frame: &mut Frame<'_>, area: Rect, app: &mut App, skin: &MadSkin) 
 }
 
 fn draw_editor(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
-    let title = match current_entry_date(app) {
-        Some(date) => format!(" Editing — {date} "),
-        None => " Editing ".to_string(),
-    };
+    let ed = app.editor.as_mut().expect("editor present");
+    let title = editor_title(&app.entries_by_journal, ed);
     let border = Style::default()
         .fg(Color::Yellow)
         .add_modifier(Modifier::BOLD);
@@ -457,7 +455,6 @@ fn draw_editor(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let inner_width = inner.width.max(1) as usize;
     let inner_height = inner.height;
 
-    let ed = app.editor.as_mut().expect("editor present");
     ed.wrap_width = inner_width;
     ed.clamp_scroll(inner_height, inner_width);
 
@@ -523,14 +520,18 @@ fn styled_run(text: String, selected: bool, sel_style: Style) -> Span<'static> {
     }
 }
 
-fn current_entry_date(app: &App) -> Option<String> {
-    if let SidebarSection::Journal(i) = app.sidebar {
-        let j = app.journals.get(i)?;
-        let entries = app.entries_by_journal.get(&j.id)?;
-        let idx = *app.middle_index_entries.get(&j.id).unwrap_or(&0);
-        return entries.get(idx).map(|e| e.entry_date.clone());
+fn editor_title(
+    entries_by_journal: &std::collections::HashMap<String, Vec<crate::tui::data::EntryPreview>>,
+    ed: &crate::tui::editor::EntryEditor,
+) -> String {
+    let Some(entries) = entries_by_journal.get(&ed.journal_id) else {
+        return " Editing ".to_string();
+    };
+    match entries.iter().find(|e| e.id == ed.entry_id) {
+        Some(entry) if !entry.entry_date.is_empty() => format!(" Editing — {} ", entry.entry_date),
+        Some(_) => " Editing ".to_string(),
+        None => " New entry ".to_string(),
     }
-    None
 }
 
 fn text_to_plain_lines(text: &Text<'_>) -> Vec<String> {
@@ -720,6 +721,175 @@ mod tests {
         // boundaries; now they return None cleanly.
         assert_eq!(parse_hex_color("#日本語"), None);
         assert_eq!(parse_hex_color("héllo!"), None);
+    }
+
+    mod editor_title_tests {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        use super::super::{draw, editor_title};
+        use crate::store::sqlite::{STAGING_URL, Store};
+        use crate::tui::app::App;
+        use crate::tui::event::Action;
+        use crate::tui::markdown::make_skin;
+
+        fn editor_border_row(app: &mut App) -> String {
+            let mut terminal = Terminal::new(TestBackend::new(100, 20)).expect("terminal");
+            let skin = make_skin();
+            terminal
+                .draw(|frame| draw(frame, app, &skin))
+                .expect("draw");
+            let buffer = terminal.backend().buffer();
+            let rect = app.pane_rects.right;
+            (rect.x..rect.x + rect.width)
+                .map(|x| buffer[(x, rect.y)].symbol())
+                .collect::<String>()
+        }
+
+        fn entry_date_in_list(app: &App, journal_id: &str, entry_id: &str) -> String {
+            app.entries_by_journal
+                .get(journal_id)
+                .and_then(|list| list.iter().find(|e| e.id == entry_id))
+                .map(|e| e.entry_date.clone())
+                .expect("entry in list")
+        }
+
+        fn store_with_journal() -> (tempfile::TempDir, Store) {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = Store::open_at(dir.path().join("dayone.db")).expect("store");
+            store
+                .upsert_json_row(
+                    "journals",
+                    "J1",
+                    Some("2026-05-01T00:00:00.000Z"),
+                    None,
+                    r#"{"id":"J1","name":"Journal One"}"#,
+                )
+                .expect("journal");
+            (dir, store)
+        }
+
+        #[test]
+        fn new_entry_shows_new_entry_title_until_saved() {
+            let (_dir, store) = store_with_journal();
+            store
+                .upsert_entry_json_row(
+                    "E1",
+                    "J1",
+                    Some("2026-04-12T12:00:00.000Z"),
+                    None,
+                    r#"{"id":"E1","journal_id":"J1","creation_date":"2026-04-12T12:00:00.000Z","text":"Older"}"#,
+                )
+                .expect("entry");
+
+            let mut app = App::new("staging".to_string(), STAGING_URL, &store).expect("app");
+            app.apply(Action::Enter, &store);
+            let old_date = entry_date_in_list(&app, "J1", "E1");
+            app.apply(Action::NewEntry, &store);
+
+            let ed = app.editor.as_ref().expect("editor");
+            assert_eq!(editor_title(&app.entries_by_journal, ed), " New entry ");
+            let pre_save_border = editor_border_row(&mut app);
+            assert!(pre_save_border.contains(" New entry "));
+            assert!(!pre_save_border.contains(&old_date));
+
+            // Once saved, both editor_title and the rendered editor border update.
+            app.apply(Action::EditInsertStr("Fresh note".to_string()), &store);
+            app.apply(Action::EditSave, &store);
+
+            let new_id = app.editor.as_ref().expect("editor").entry_id.clone();
+            let saved_date = entry_date_in_list(&app, "J1", &new_id);
+            assert!(!saved_date.is_empty());
+            let expected = format!(" Editing — {saved_date} ");
+            let ed = app.editor.as_ref().expect("editor");
+            assert_eq!(editor_title(&app.entries_by_journal, ed), expected);
+            let post_save_border = editor_border_row(&mut app);
+            assert!(post_save_border.contains(&expected));
+            assert!(!post_save_border.contains("New entry"));
+        }
+
+        #[test]
+        fn existing_entry_uses_its_own_date_regardless_of_list_selection() {
+            let (_dir, store) = store_with_journal();
+            store
+                .upsert_entry_json_row(
+                    "E1",
+                    "J1",
+                    Some("2026-04-12T12:00:00.000Z"),
+                    None,
+                    r#"{"id":"E1","journal_id":"J1","creation_date":"2026-04-12T12:00:00.000Z","text":"Older"}"#,
+                )
+                .expect("e1");
+            store
+                .upsert_entry_json_row(
+                    "E2",
+                    "J1",
+                    Some("2026-05-01T12:00:00.000Z"),
+                    None,
+                    r#"{"id":"E2","journal_id":"J1","creation_date":"2026-05-01T12:00:00.000Z","text":"Newer"}"#,
+                )
+                .expect("e2");
+
+            let mut app = App::new("staging".to_string(), STAGING_URL, &store).expect("app");
+            app.apply(Action::Enter, &store);
+            let e1_date = entry_date_in_list(&app, "J1", "E1");
+            let e2_date = entry_date_in_list(&app, "J1", "E2");
+            assert_ne!(e1_date, e2_date);
+            app.apply(Action::EnterEdit, &store);
+
+            let expected = format!(" Editing — {e2_date} ");
+            let ed = app.editor.as_ref().expect("editor");
+            assert_eq!(editor_title(&app.entries_by_journal, ed), expected);
+
+            // Even if the middle-pane cursor points at another entry, the title
+            // keeps showing the date of the entry actually open in the editor.
+            app.middle_index_entries.insert("J1".to_string(), 1);
+            let ed = app.editor.as_ref().expect("editor");
+            assert_eq!(editor_title(&app.entries_by_journal, ed), expected);
+        }
+
+        #[test]
+        fn existing_entry_without_date_shows_plain_editing_title() {
+            let (_dir, store) = store_with_journal();
+            store
+                .upsert_entry_json_row(
+                    "E1",
+                    "J1",
+                    None,
+                    None,
+                    r#"{"id":"E1","journal_id":"J1","text":"Undated"}"#,
+                )
+                .expect("e1");
+
+            let mut app = App::new("staging".to_string(), STAGING_URL, &store).expect("app");
+            app.apply(Action::Enter, &store);
+            app.apply(Action::EnterEdit, &store);
+
+            let ed = app.editor.as_ref().expect("editor");
+            assert_eq!(editor_title(&app.entries_by_journal, ed), " Editing ");
+        }
+
+        #[test]
+        fn unloaded_journal_falls_back_to_plain_editing_title() {
+            let (_dir, store) = store_with_journal();
+            store
+                .upsert_entry_json_row(
+                    "E1",
+                    "J1",
+                    Some("2026-04-12T12:00:00.000Z"),
+                    None,
+                    r#"{"id":"E1","journal_id":"J1","creation_date":"2026-04-12T12:00:00.000Z","text":"Older"}"#,
+                )
+                .expect("e1");
+
+            let mut app = App::new("staging".to_string(), STAGING_URL, &store).expect("app");
+            app.apply(Action::Enter, &store);
+            app.apply(Action::EnterEdit, &store);
+            app.entries_by_journal.clear();
+
+            let ed = app.editor.as_ref().expect("editor");
+            assert_eq!(editor_title(&app.entries_by_journal, ed), " Editing ");
+        }
     }
 }
 
