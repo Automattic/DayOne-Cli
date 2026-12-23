@@ -7,6 +7,7 @@ pub mod context_item_write;
 pub mod daily_chat_add;
 pub mod doctor;
 pub mod embeddings;
+pub mod entry_copy;
 pub mod entry_delete;
 pub mod entry_edit;
 pub mod entry_new;

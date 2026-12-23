@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use crate::commands::{
     auth_key_set, auth_login, auth_logout, auth_setup, comment, context_item_write, daily_chat_add,
-    doctor, embeddings, entry_delete, entry_edit, entry_new, entry_read, entry_tag, entry_write,
-    export, journal_create, journal_update, list, memory_process, outbox, profile, search, sync,
-    sync_schedule, user_settings_get,
+    doctor, embeddings, entry_copy, entry_delete, entry_edit, entry_new, entry_read, entry_tag,
+    entry_write, export, journal_create, journal_update, list, memory_process, outbox, profile,
+    search, sync, sync_schedule, user_settings_get,
 };
 use crate::config::AppConfig;
 use crate::http::normalize_base_url;
@@ -180,6 +180,10 @@ enum EntrySubcommand {
     /// Add or remove entry tags without changes to text. Queue sync locally.
     Tag(EntryTagCliArgs),
     Delete(EntryDeleteCliArgs),
+    /// Copy an entry into another journal as a new entry. In shared journals,
+    /// only the entry's author or the journal owner can copy it. Entries with
+    /// media can't be copied yet.
+    Copy(EntryCopyCliArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -576,6 +580,20 @@ struct EntryDeleteCliArgs {
 
     #[arg(long)]
     entry_id: String,
+}
+
+#[derive(Debug, Args)]
+struct EntryCopyCliArgs {
+    /// Journal that contains the entry to copy.
+    #[arg(long)]
+    journal_id: String,
+
+    #[arg(long)]
+    entry_id: String,
+
+    /// Journal that receives the copy.
+    #[arg(long)]
+    to_journal_id: String,
 }
 
 #[derive(Debug, Args)]
@@ -1545,6 +1563,23 @@ async fn dispatch_entry(
             crate::analytics::track(store, crate::analytics::Event::EntryDelete, &[]);
             print_json(&output)?;
         }
+        EntrySubcommand::Copy(args) => {
+            let output = entry_copy::execute(
+                store,
+                base_url,
+                entry_copy::EntryCopyArgs {
+                    journal_id: args.journal_id,
+                    entry_id: args.entry_id,
+                    to_journal_id: args.to_journal_id,
+                },
+            )?;
+            crate::analytics::track(
+                store,
+                crate::analytics::Event::EntryCreate,
+                &[("synced", serde_json::json!(output.synced))],
+            );
+            print_json(&output)?;
+        }
     }
     Ok(())
 }
@@ -2032,6 +2067,7 @@ fn subcommand_label(command: &TopLevelCommand) -> Option<&'static str> {
             EntrySubcommand::New(_) => "new",
             EntrySubcommand::Edit(_) => "edit",
             EntrySubcommand::Delete(_) => "delete",
+            EntrySubcommand::Copy(_) => "copy",
         }),
         TopLevelCommand::Embeddings(cmd) => Some(match cmd.command {
             EmbeddingsSubcommand::RecalculateEntries(_) => "recalculate-entries",
@@ -2721,6 +2757,39 @@ mod tests {
         assert!(
             missing_journal_id.is_err(),
             "entry delete should fail without --journal-id"
+        );
+    }
+
+    #[test]
+    fn entry_copy_parses_with_required_args() {
+        let parsed = Cli::try_parse_from([
+            "dayone",
+            "entry",
+            "copy",
+            "--journal-id",
+            "journal-1",
+            "--entry-id",
+            "entry-1",
+            "--to-journal-id",
+            "journal-2",
+        ]);
+        assert!(parsed.is_ok(), "entry copy should parse");
+    }
+
+    #[test]
+    fn entry_copy_requires_destination_journal() {
+        let missing_destination = Cli::try_parse_from([
+            "dayone",
+            "entry",
+            "copy",
+            "--journal-id",
+            "journal-1",
+            "--entry-id",
+            "entry-1",
+        ]);
+        assert!(
+            missing_destination.is_err(),
+            "entry copy should fail without --to-journal-id"
         );
     }
 

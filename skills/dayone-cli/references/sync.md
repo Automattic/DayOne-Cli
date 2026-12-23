@@ -23,7 +23,7 @@ dayone --api-host https://dayone.me sync
 
 Every write command queues an outbox item; `sync` is what actually delivers it:
 
-- `entry write` (including backdated `--date`), `entry delete`
+- `entry write` (including backdated `--date`), `entry copy`, `entry delete`
 - `comment write`, `comment update`, `comment delete`, `comment react`, `comment unreact`
 - `context-item put`, `context-item delete`
 - `daily-chat add`

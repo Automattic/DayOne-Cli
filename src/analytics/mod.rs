@@ -221,6 +221,7 @@ fn is_known_subcommand(value: &str) -> bool {
             | "write"
             | "read"
             | "delete"
+            | "copy"
             | "recalculate-entries"
             | "add"
             | "process"
