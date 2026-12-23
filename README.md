@@ -324,6 +324,14 @@ Soft-delete an entry (requires both journal and entry ids):
 dayone entry delete --journal-id <journal-id> --entry-id <entry-id>
 ```
 
+Copy an entry into another journal as a new entry (keeps its date, tags, location, weather, and other metadata):
+
+```bash
+dayone entry copy --journal-id <source-journal-id> --entry-id <entry-id> --to-journal-id <destination-journal-id>
+```
+
+In a shared journal, only the entry's author or the journal owner can copy it, matching the Day One apps. Entries with media can't be copied by the CLI yet; copy those from the iOS, Mac, or Android app.
+
 List entries with projected fields (smaller JSON payloads):
 
 ```bash

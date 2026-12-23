@@ -137,7 +137,7 @@ Incremental sync on an established account is fast; the "long-running" warning i
 
 ## Local-first write model
 
-Every write command — `entry write`, `entry delete`, `comment write|update|delete|react|unreact`, `context-item put|delete`, `daily-chat add`, `journal create`, `journal update`, `memory process` — persists locally with `needs_sync=1` and enqueues a durable outbox item. **Run `dayone sync` after writes** to push to the server.
+Every write command — `entry write`, `entry copy`, `entry delete`, `comment write|update|delete|react|unreact`, `context-item put|delete`, `daily-chat add`, `journal create`, `journal update`, `memory process` — persists locally with `needs_sync=1` and enqueues a durable outbox item. **Run `dayone sync` after writes** to push to the server.
 
 Recommended write flow:
 
